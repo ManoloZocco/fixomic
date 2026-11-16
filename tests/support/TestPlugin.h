@@ -14,6 +14,9 @@ enum class TestLayouts {
     stereoOrMono, // main in == main out, mono or stereo
     monoOnly,     // mono in, mono out
     none,         // instrument-like: no input bus, so it cannot sit in an effect chain
+    // Main stereo (or mono) in == out, plus a stereo sidechain input that is enabled by default and
+    // that it also accepts disabled, as Nectar 4's AU does (which then crashes when it renders).
+    stereoWithSidechain,
 };
 
 // Minimal hosted-plugin stand-in: multiplies every channel by a constant gain and reports a
@@ -112,6 +115,12 @@ protected:
         switch (layouts_) {
             case TestLayouts::stereoOrMono:
                 return in == out && (in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo());
+            case TestLayouts::stereoWithSidechain: {
+                const auto sidechain = layout.inputBuses.size() > 1 ? layout.inputBuses[1] : juce::AudioChannelSet::disabled();
+                return in == out && (in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo())
+                    && (sidechain.isDisabled() || sidechain == juce::AudioChannelSet::mono()
+                        || sidechain == juce::AudioChannelSet::stereo());
+            }
             case TestLayouts::monoOnly:
                 return in == juce::AudioChannelSet::mono() && out == juce::AudioChannelSet::mono();
             case TestLayouts::none:
@@ -144,6 +153,11 @@ private:
             case TestLayouts::stereoOrMono:
                 return BusesProperties()
                     .withInput("Input", juce::AudioChannelSet::stereo())
+                    .withOutput("Output", juce::AudioChannelSet::stereo());
+            case TestLayouts::stereoWithSidechain:
+                return BusesProperties()
+                    .withInput("Input", juce::AudioChannelSet::stereo())
+                    .withInput("Sidechain", juce::AudioChannelSet::stereo())
                     .withOutput("Output", juce::AudioChannelSet::stereo());
             case TestLayouts::monoOnly:
                 return BusesProperties()

@@ -11,8 +11,20 @@ struct PluginChain::Slot {
     // Live slot. The listener stays registered until the slot is destroyed in collectGarbage().
     Slot(std::unique_ptr<juce::AudioPluginInstance> p, juce::AudioProcessorListener& l, bool isMono)
         : plugin(std::move(p)), listener(&l), mono(isMono), vst3(plugin->getVST3Client() != nullptr),
+          channels(std::max(plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels())),
           name(plugin->getName()) {
         plugin->addListener(listener);
+    }
+
+    int mainChannels() const noexcept { return mono ? 1 : 2; }
+    // More channels than the main bus: an auxiliary bus (a sidechain input) is enabled, and the
+    // plugin processes the slot's own buffer.
+    bool needsWork() const noexcept { return plugin != nullptr && channels > mainChannels(); }
+
+    // The slot's buffer for maxBlock samples (message thread, while process() cannot run on it: before
+    // the slot is published, or with the IO closed).
+    void prepareWork(int maxBlock) {
+        if (needsWork() && maxBlock > 0) work.setSize(channels, maxBlock, false, true, false);
     }
 
     // Missing slot: keeps what was saved so saveState() can return it verbatim.
@@ -29,9 +41,13 @@ struct PluginChain::Slot {
     juce::AudioProcessorListener* const listener = nullptr;
     const bool mono = false;                                 // processes channel 0 only
     const bool vst3 = false;                                 // gets zero-length flush blocks
+    const int channels = 0;                                  // of every enabled bus (main + auxiliary)
     const juce::String name;
     const PluginSlot saved;                                  // missing slots only
     std::atomic<bool> bypassed{false};                       // shared by every snapshot holding the slot
+    // needsWork() only: main channels copied in, auxiliary inputs silent, main outputs copied out.
+    // Written by the audio thread only, once published.
+    juce::AudioBuffer<float> work;
 };
 
 struct PluginChain::Snapshot {
@@ -40,12 +56,15 @@ struct PluginChain::Snapshot {
 
 namespace {
 
-// Main buses set to `set`, every other bus disabled. False if the plugin refuses the layout.
-bool trySetMainLayout(juce::AudioPluginInstance& plugin, const juce::AudioChannelSet& set) {
+// Main buses set to `set`; every other bus left as the plugin has it (`keepAuxiliary`) or disabled.
+// False if the plugin refuses the layout.
+bool trySetMainLayout(juce::AudioPluginInstance& plugin, const juce::AudioChannelSet& set, bool keepAuxiliary) {
     if (plugin.getBusCount(true) < 1 || plugin.getBusCount(false) < 1) return false;
     auto layout = plugin.getBusesLayout();
-    for (auto& bus : layout.inputBuses) bus = juce::AudioChannelSet::disabled();
-    for (auto& bus : layout.outputBuses) bus = juce::AudioChannelSet::disabled();
+    if (!keepAuxiliary) {
+        for (auto& bus : layout.inputBuses) bus = juce::AudioChannelSet::disabled();
+        for (auto& bus : layout.outputBuses) bus = juce::AudioChannelSet::disabled();
+    }
     layout.inputBuses.getReference(0) = set;
     layout.outputBuses.getReference(0) = set;
     return plugin.setBusesLayout(layout);
@@ -84,7 +103,10 @@ void PluginChain::prepare(double sampleRate, int maxBlockSize) {
     maxBlockSize_ = valid ? maxBlockSize : 0;
     emptyMidi_.ensureSize(4096); // room for MIDI a plugin emits into a later chunk
     for (const auto& slot : snapshot().slots)
-        if (slot->plugin != nullptr) preparePlugin(*slot->plugin);
+        if (slot->plugin != nullptr) {
+            preparePlugin(*slot->plugin);
+            slot->prepareWork(maxBlockSize_.load());
+        }
 }
 
 std::shared_ptr<PluginChain::Slot> PluginChain::makeSlot(std::unique_ptr<juce::AudioPluginInstance> plugin) {
@@ -92,16 +114,23 @@ std::shared_ptr<PluginChain::Slot> PluginChain::makeSlot(std::unique_ptr<juce::A
 
     // Bus layouts may only change while the plugin is inactive (a factory may hand it over prepared).
     plugin->releaseResources();
+    // Auxiliary buses (a sidechain input) stay as the plugin has them, fed with silence, as DAWs do:
+    // Nectar 4's AU accepts its sidechain disabled and then crashes in its first render. Disabled
+    // only for a plugin that refuses its main buses otherwise.
     bool mono = false;
-    if (!trySetMainLayout(*plugin, juce::AudioChannelSet::stereo())) {
-        if (!trySetMainLayout(*plugin, juce::AudioChannelSet::mono()))
+    if (!trySetMainLayout(*plugin, juce::AudioChannelSet::stereo(), true)
+        && !trySetMainLayout(*plugin, juce::AudioChannelSet::stereo(), false)) {
+        if (!trySetMainLayout(*plugin, juce::AudioChannelSet::mono(), true)
+            && !trySetMainLayout(*plugin, juce::AudioChannelSet::mono(), false))
             throw std::runtime_error("Plugin '" + plugin->getName().toStdString()
                                      + "' supports neither stereo nor mono input and output");
         mono = true;
     }
     preparePlugin(*plugin);
     juce::AudioProcessorListener& listener = *this; // private base: convert here, not in make_shared
-    return std::make_shared<Slot>(std::move(plugin), listener, mono);
+    auto slot = std::make_shared<Slot>(std::move(plugin), listener, mono);
+    slot->prepareWork(maxBlockSize_.load());
+    return slot;
 }
 
 int PluginChain::add(std::unique_ptr<juce::AudioPluginInstance> plugin, int index) {
@@ -279,7 +308,9 @@ void PluginChain::serviceFlushRequest(const Snapshot& s, bool everySlot) noexcep
     for (const auto& slot : s.slots) {
         if (slot->plugin == nullptr || !slot->vst3) continue;
         if (!everySlot && !slot->bypassed.load()) continue;   // processed this block: already delivered
-        juce::AudioBuffer<float> empty(channels, slot->mono ? 1 : 2, 0, 0);
+        // Every channel the plugin has (the slot's buffer when it has auxiliary buses).
+        juce::AudioBuffer<float> empty(slot->needsWork() ? slot->work.getArrayOfWritePointers() : channels,
+                                       slot->needsWork() ? slot->work.getNumChannels() : slot->mainChannels(), 0, 0);
         emptyMidi_.clear();
         slot->plugin->processBlock(empty, emptyMidi_);
     }
@@ -301,9 +332,22 @@ void PluginChain::process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& mi
             juce::MidiBuffer& chunkMidi = start == 0 ? midi : emptyMidi_;
             for (const auto& slot : s->slots) {
                 if (slot->plugin == nullptr || slot->bypassed.load()) continue;
-                // Views on the caller's channels: no allocation for <= 32 channels.
-                juce::AudioBuffer<float> view(channels, slot->mono ? 1 : 2, start, n);
-                slot->plugin->processBlock(view, chunkMidi);
+                const int main = slot->mainChannels();
+                if (slot->needsWork()) {
+                    // The slot's own buffer, n <= maxBlock samples: setSize keeps the storage.
+                    auto& work = slot->work;
+                    if (work.getNumChannels() != slot->channels) continue;   // never prepared
+                    work.setSize(slot->channels, n, false, false, true);
+                    for (int c = 0; c < main; ++c) work.copyFrom(c, 0, channels[c] + start, n);
+                    for (int c = main; c < slot->channels; ++c) work.clear(c, 0, n);
+                    slot->plugin->processBlock(work, chunkMidi);
+                    for (int c = 0; c < main; ++c)
+                        juce::FloatVectorOperations::copy(channels[c] + start, work.getReadPointer(c), n);
+                } else {
+                    // Views on the caller's channels: no allocation for <= 32 channels.
+                    juce::AudioBuffer<float> view(channels, main, start, n);
+                    slot->plugin->processBlock(view, chunkMidi);
+                }
                 if (slot->mono) juce::FloatVectorOperations::copy(channels[1] + start, channels[0] + start, n);
             }
         }

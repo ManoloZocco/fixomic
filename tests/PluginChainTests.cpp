@@ -3,6 +3,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -152,6 +153,75 @@ TEST_CASE("PluginChain configures stereo plugins as stereo", "[chain]") {
     const auto out = run(chain, 1.0f, 0.5f);
     REQUIRE(allEqual(out, 0, 2.0f));
     REQUIRE(allEqual(out, 1, 1.0f));
+}
+
+TEST_CASE("PluginChain keeps a plugin's sidechain input enabled and feeds it silence", "[chain]") {
+    // Nectar 4's AU accepts a layout with its sidechain disabled, then crashes in its first render.
+    PluginChain chain;
+    chain.prepare(kSampleRate, kBlock);
+    chain.add(plugin("sidechain x2", 2.0f, 0, TestLayouts::stereoWithSidechain));
+    auto& p = testPluginAt(chain, 0);
+    REQUIRE(p.getBus(true, 1)->isEnabled());
+    REQUIRE(p.getTotalNumInputChannels() == 4);
+    REQUIRE(p.getTotalNumOutputChannels() == 2);
+
+    int channelsSeen = 0;
+    float sidechainPeak = -1.0f;
+    p.onProcess = [&](juce::AudioBuffer<float>& b) {
+        channelsSeen = b.getNumChannels();
+        sidechainPeak = 0.0f;
+        for (int c = 2; c < b.getNumChannels(); ++c) {
+            sidechainPeak = std::max(sidechainPeak, b.getMagnitude(c, 0, b.getNumSamples()));
+            // A plugin may write into its sidechain channels: the next block must be silent anyway.
+            juce::FloatVectorOperations::fill(b.getWritePointer(c), 0.7f, b.getNumSamples());
+        }
+    };
+    for (const int samples : {kBlock, 3 * kBlock + 17}) {   // the second one is processed in chunks
+        INFO(samples);
+        const auto out = run(chain, 1.0f, 0.5f, samples);
+        REQUIRE(channelsSeen == 4);
+        REQUIRE(sidechainPeak == 0.0f);
+        REQUIRE(allEqual(out, 0, 2.0f));
+        REQUIRE(allEqual(out, 1, 1.0f));
+    }
+}
+
+TEST_CASE("PluginChain gives a sidechain plugin all its channels without allocating", "[chain]") {
+    PluginChain chain;
+    chain.prepare(kSampleRate, kBlock);
+    auto vst3 = plugin("sidechain vst3", 1.0f, 0, TestLayouts::stereoWithSidechain);
+    vst3->pretendVst3();
+    chain.add(std::move(vst3));
+    chain.setBypassed(0, true);   // flushed on the audio thread with a zero-length block
+    int flushChannels = 0;
+    testPluginAt(chain, 0).onProcess = [&](juce::AudioBuffer<float>& b) {
+        if (b.getNumSamples() == 0) flushChannels = b.getNumChannels();
+    };
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> allocations{-1};
+    std::thread audio([&] {
+        juce::AudioBuffer<float> buffer(2, kBlock), longer(2, 3 * kBlock + 17);
+        juce::MidiBuffer midi;
+        buffer.clear();
+        longer.clear();
+        chain.process(buffer, midi);   // warm-up
+        fixomic::test::startCountingAllocations();
+        while (!stop) {
+            chain.process(buffer, midi);
+            chain.process(longer, midi);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        allocations = fixomic::test::stopCountingAllocations();
+    });
+    const bool acknowledged = chain.flushPluginParametersOnAudioThread(500);
+    chain.setBypassed(0, false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    stop = true;
+    audio.join();
+    REQUIRE(acknowledged);
+    REQUIRE(flushChannels == 4);
+    REQUIRE(allocations.load() == 0);
 }
 
 TEST_CASE("PluginChain add rejects plugins without a stereo or mono layout", "[chain]") {
