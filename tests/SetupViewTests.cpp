@@ -151,6 +151,76 @@ TEST_CASE("SettingsPanel lists the microphones and never moves the choice by its
     }
 }
 
+TEST_CASE("SettingsPanel: the chosen microphone's volume, with its level beside it", "[ui][setupview][clip]") {
+    SettingsRig s;
+    std::vector<float> volumes;
+    s.view.onSetVolume = [&](float scalar) { volumes.push_back(scalar); };
+    const auto slider = [&]() -> juce::Slider* {
+        return findChild<juce::Slider>(s.view, [](juce::Slider& sl) { return sl.isVisible(); });
+    };
+    auto data = settingsData("builtin", "Microfono MacBook Air");
+    data.volume = fixomic::mac::InputVolume{1.0f, 12.0f};
+    s.view.setData(data);
+
+    SECTION("a slider at macOS's position, its decibels at the right; moving it sets the volume") {
+        REQUIRE(slider() != nullptr);
+        REQUIRE(slider()->getValue() == 1.0);
+        REQUIRE(slider()->getTitle() == "Volume del microfono");
+        REQUIRE(s.view.volumeText() == "+12 dB");
+        slider()->setValue(0.5, juce::sendNotificationSync);
+        REQUIRE(volumes == std::vector<float>{0.5f});
+
+        // The volume changed elsewhere (Audio MIDI Setup, or the HAL's own step), as the panel's meter
+        // timer reads it: the slider follows, without setting it again.
+        s.view.setVolume(fixomic::mac::InputVolume{0.25f, -6.0f});
+        REQUIRE(slider()->getValue() == 0.25);
+        REQUIRE(s.view.volumeText() == utf8("−6 dB"));
+        REQUIRE(volumes.size() == 1);
+        REQUIRE(s.view.data().volume == fixomic::mac::InputVolume{0.25f, -6.0f});
+        // VoiceOver reads the position as a percentage.
+        REQUIRE(slider()->getTextFromValue(0.25) == "25%");
+        // The microphone lost its volume (another channel chosen elsewhere): no slider.
+        s.view.setVolume(std::nullopt);
+        REQUIRE(slider() == nullptr);
+    }
+    SECTION("the level note: where the level shows, and the clipping in red") {
+        s.view.setInputLevel(-100.0f, StatusKind::Waiting, false, false);
+        REQUIRE(s.view.levelNote() == utf8("Il livello si vede mentre un\u2019app usa fixomic Mic."));
+        REQUIRE_FALSE(s.view.levelNoteIsProblem());
+        s.view.setInputLevel(-20.0f, StatusKind::Active, true, false);
+        REQUIRE(s.view.levelNote()
+                == utf8("È il volume del microfono in macOS: vale anche per le altre app."));
+        s.view.setInputLevel(0.0f, StatusKind::Active, true, true);
+        REQUIRE(s.view.levelNote()
+                == utf8("Il segnale satura: abbassa il volume finché, quando parli, il livello non arriva più "
+                        "al rosso."));
+        REQUIRE(s.view.levelNoteIsProblem());
+    }
+    SECTION("a microphone whose volume macOS cannot set: no slider, and what to do instead") {
+        data.volume = std::nullopt;
+        s.view.setData(data);
+        REQUIRE(slider() == nullptr);
+        REQUIRE(s.view.levelNote() == utf8("macOS non può regolare il volume di questo microfono."));
+        s.view.setInputLevel(0.0f, StatusKind::Active, true, true);
+        REQUIRE(s.view.levelNote() == "Il segnale satura: abbassa il volume dal microfono o dalla sua app.");
+        REQUIRE(s.view.levelNoteIsProblem());
+    }
+    SECTION("a microphone that is not connected: no volume and no level") {
+        auto absent = settingsData("hyperx", "HyperX Cloud Alpha");
+        absent.volume = std::nullopt;
+        s.view.setData(absent);
+        REQUIRE(slider() == nullptr);
+        REQUIRE(s.view.levelNote().isEmpty());
+        REQUIRE(findChild<LevelMeter>(s.view, [](LevelMeter& m) { return m.isVisible(); }) == nullptr);
+    }
+    SECTION("the rows take height only when shown") {
+        const int withVolume = s.view.heightForWidth(kViewWidth);
+        auto absent = settingsData("hyperx", "HyperX Cloud Alpha");
+        s.view.setData(absent);
+        REQUIRE(s.view.heightForWidth(kViewWidth) < withVolume);
+    }
+}
+
 TEST_CASE("SettingsPanel buffer sizes with their duration", "[ui][setupview]") {
     SettingsRig s;
     s.view.setData(settingsData("builtin", "x"));

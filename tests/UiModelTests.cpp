@@ -1,8 +1,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "core/ClipWatch.h"
 #include "ui/MainPanel.h"
 #include "ui/StatusModel.h"
+#include "ui/TrayIcon.h"
 #include "support/GeometryPrinting.h"
 
 #include <cmath>
@@ -12,6 +14,7 @@ using fixomic::EngineState;
 using fixomic::LatencyBreakdown;
 using fixomic::PendingPermission;
 using fixomic::mac::PrivacyPane;
+using fixomic::ClipWatch;
 using namespace fixomic::ui;
 
 namespace {
@@ -383,4 +386,144 @@ TEST_CASE("the panel stays open while fixomic is the foreground app, or while it
     // The administrator dialog or the microphone prompt: another process's, the panel holds itself open.
     REQUIRE(panelStaysOpen(false, true));
     REQUIRE(panelStaysOpen(true, true));
+}
+
+// ---- ClipWatch --------------------------------------------------------------------------------
+
+TEST_CASE("ClipWatch warns about a microphone that clips again and again, not about one peak", "[ui][clip]") {
+    ClipWatch watch;
+    int ticks = 0;   // one reading every 0.2 s, as AppController's timer
+    std::uint32_t count = 0;
+    const auto tick = [&](std::uint32_t clippedBlocks, bool running = true) {
+        count += clippedBlocks;
+        return watch.update(count, running, 0.2 * ++ticks);
+    };
+
+    REQUIRE_FALSE(watch.clipping());
+    REQUIRE_FALSE(tick(0));   // the first reading is the baseline
+
+    SECTION("one peak (a plosive, a cough) is not a warning") {
+        REQUIRE_FALSE(tick(4));
+        for (int i = 0; i < 100; ++i) REQUIRE_FALSE(tick(0));
+        REQUIRE_FALSE(watch.clipping());
+    }
+    SECTION("clipping in kTicksToWarn readings within the window is") {
+        REQUIRE_FALSE(tick(1));
+        for (int i = 0; i < 20; ++i) tick(0);   // 4 s apart: still within the 10 s window
+        REQUIRE_FALSE(tick(2));
+        REQUIRE(tick(1));                       // changed
+        REQUIRE(watch.clipping());
+        REQUIRE_FALSE(tick(3));                 // still on: no change
+    }
+    SECTION("readings too far apart are not") {
+        tick(1);
+        for (int i = 0; i < 30; ++i) tick(0);
+        tick(1);
+        for (int i = 0; i < 30; ++i) tick(0);
+        tick(1);
+        REQUIRE_FALSE(watch.clipping());
+    }
+    SECTION("it stays on until kQuietSeconds pass with no clipping") {
+        tick(1);
+        tick(1);
+        tick(1);
+        REQUIRE(watch.clipping());
+        const int quietTicks = static_cast<int>(ClipWatch::kQuietSeconds / 0.2);
+        for (int i = 0; i < quietTicks - 2; ++i) REQUIRE_FALSE(tick(0));
+        REQUIRE(watch.clipping());
+        tick(0);
+        tick(0);
+        REQUIRE_FALSE(watch.clipping());
+    }
+    SECTION("it stays on across the pauses of a conversation") {
+        tick(1);
+        tick(1);
+        tick(1);
+        for (int i = 0; i < 75; ++i) tick(0);   // 15 s of silence: past the window, within kQuietSeconds
+        REQUIRE(watch.clipping());
+        REQUIRE_FALSE(tick(1));                  // one clipped reading: on still, and kept on 30 s more
+        for (int i = 0; i < 100; ++i) tick(0);
+        REQUIRE(watch.clipping());
+    }
+    SECTION("it goes off at once when the mic stops running, and the count starts over") {
+        tick(1);
+        tick(1);
+        tick(1);
+        REQUIRE(tick(0, false));
+        REQUIRE_FALSE(watch.clipping());
+        // Blocks counted while it was not running, or across the restart, are not readings.
+        count += 50;
+        REQUIRE_FALSE(tick(0));
+        REQUIRE_FALSE(tick(1));
+        REQUIRE_FALSE(watch.clipping());
+    }
+    SECTION("reset() forgets the readings: the volume was just changed") {
+        tick(1);
+        tick(1);
+        tick(1);
+        REQUIRE(watch.clipping());
+        watch.reset();
+        REQUIRE_FALSE(watch.clipping());
+        REQUIRE_FALSE(tick(1));   // a new baseline first
+        REQUIRE_FALSE(tick(1));
+        REQUIRE_FALSE(tick(1));
+        REQUIRE(tick(1));
+    }
+    SECTION("a count that wraps around is still a reading") {
+        ClipWatch wrapping;
+        REQUIRE_FALSE(wrapping.update(0xFFFFFFFFu, true, 1.0));
+        wrapping.update(1u, true, 1.2);
+        wrapping.update(2u, true, 1.4);
+        REQUIRE(wrapping.update(3u, true, 1.6));
+    }
+}
+
+// ---- input volume text --------------------------------------------------------------------------
+
+TEST_CASE("formatVolume shows decibels with a sign, or a percentage without them", "[ui]") {
+    REQUIRE(formatVolume(1.0f, 12.0f) == "+12 dB");
+    REQUIRE(formatVolume(0.66f, 0.0f) == "0 dB");
+    REQUIRE(formatVolume(0.3f, -7.6f) == utf8("−8 dB"));
+    REQUIRE(formatVolume(0.3f, -0.4f) == "0 dB");   // never "-0 dB"
+    REQUIRE(formatVolume(0.456f, std::nullopt) == "46%");
+}
+
+TEST_CASE("the clipping notice offers the volume only when macOS can change it", "[ui][clip]") {
+    REQUIRE(clippingNoticeText(true) == utf8("Il microfono satura: chi ti ascolta sente la voce distorta."));
+    REQUIRE(clippingNoticeText(false)
+            == utf8("Il microfono satura: chi ti ascolta sente la voce distorta. Abbassa il volume dal microfono "
+                    "o dalla sua app."));
+}
+
+// ---- menu-bar icon --------------------------------------------------------------------------------
+
+namespace {
+
+bool samePixels(const juce::Image& a, const juce::Image& b) {
+    if (a.getBounds() != b.getBounds()) return false;
+    for (int y = 0; y < a.getHeight(); ++y)
+        for (int x = 0; x < a.getWidth(); ++x)
+            if (a.getPixelAt(x, y) != b.getPixelAt(x, y)) return false;
+    return true;
+}
+
+} // namespace
+
+TEST_CASE("the menu-bar icon of a microphone that clips: the active one with the problem badge", "[ui][clip]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto active = TrayIcon::iconImage(StatusKind::Active);
+    const auto clipping = TrayIcon::iconImage(StatusKind::Active, true);
+    REQUIRE_FALSE(samePixels(active, clipping));
+    REQUIRE_FALSE(samePixels(clipping, TrayIcon::iconImage(StatusKind::Problem)));
+    // The badge sits where the problem one does: the capsule stays filled, the corner changes.
+    REQUIRE(clipping.getPixelAt(20, 10).getAlpha() == active.getPixelAt(20, 10).getAlpha());
+    REQUIRE_FALSE(samePixels(TrayIcon::iconImage(StatusKind::Bypass), TrayIcon::iconImage(StatusKind::Bypass, true)));
+    // Nothing runs while waiting or in a problem state: no badge to add.
+    REQUIRE(samePixels(TrayIcon::iconImage(StatusKind::Waiting), TrayIcon::iconImage(StatusKind::Waiting, true)));
+    REQUIRE(samePixels(TrayIcon::iconImage(StatusKind::Problem), TrayIcon::iconImage(StatusKind::Problem, true)));
+}
+
+TEST_CASE("the icon's tooltip names the clipping", "[ui][clip]") {
+    REQUIRE(trayTooltip(false) == "fixomic");
+    REQUIRE(trayTooltip(true) == utf8("fixomic \u2014 il microfono satura"));
 }

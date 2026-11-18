@@ -204,6 +204,41 @@ void Theme::drawToggleButton(juce::Graphics& g, juce::ToggleButton& button, bool
     g.fillEllipse(knobArea);
 }
 
+void Theme::drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height, float sliderPos,
+                             float minSliderPos, float maxSliderPos, juce::Slider::SliderStyle style,
+                             juce::Slider& slider) {
+    if (style != juce::Slider::LinearHorizontal) {
+        juce::LookAndFeel_V4::drawLinearSlider(g, x, y, width, height, sliderPos, minSliderPos, maxSliderPos, style,
+                                               slider);
+        return;
+    }
+    const auto& p = palette(slider);
+    const float alpha = slider.isEnabled() ? 1.0f : 0.4f;
+    const float trackHeight = 4.0f;
+    const float centreY = static_cast<float>(y) + static_cast<float>(height) / 2.0f;
+    const juce::Rectangle<float> track(static_cast<float>(x), centreY - trackHeight / 2.0f, static_cast<float>(width),
+                                       trackHeight);
+    g.setColour(p.track.withMultipliedAlpha(alpha));
+    g.fillRoundedRectangle(track, trackHeight / 2.0f);
+    g.setColour(p.accent.withMultipliedAlpha(alpha));
+    g.fillRoundedRectangle(track.withRight(juce::jmax(track.getX() + trackHeight, sliderPos)), trackHeight / 2.0f);
+
+    const float diameter = 2.0f * static_cast<float>(kSliderThumbRadius);
+    const auto knob = juce::Rectangle<float>(diameter, diameter).withCentre({sliderPos, centreY});
+    if (slider.hasKeyboardFocus(false)) {
+        g.setColour(p.accent.withAlpha(0.45f * alpha));
+        g.drawEllipse(knob.expanded(2.5f), 3.0f);
+    }
+    g.setColour(juce::Colours::black.withAlpha(0.18f * alpha));
+    g.fillEllipse(knob.translated(0.0f, 0.5f).expanded(0.5f));
+    g.setColour(p.onAccent.withMultipliedAlpha(alpha));
+    g.fillEllipse(knob);
+    g.setColour(p.controlBorder.withMultipliedAlpha(alpha));
+    g.drawEllipse(knob.reduced(0.5f), 1.0f);
+}
+
+int Theme::getSliderThumbRadius(juce::Slider&) { return kSliderThumbRadius; }
+
 void Theme::drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour&, bool highlighted,
                                  bool down) {
     const auto& p = palette(button);

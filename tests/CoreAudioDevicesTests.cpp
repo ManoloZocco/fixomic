@@ -83,3 +83,36 @@ TEST_CASE("findDeviceByUid resolves the hidden fixomic Bridge", "[devices][hardw
     REQUIRE(fixomic::mac::findDeviceByUid(fixomic::devices::kBridgeUid).has_value());
     REQUIRE_FALSE(fixomic::mac::findDeviceByUid("fixomic_no_such_device").has_value());
 }
+
+TEST_CASE("volumeElement: the main volume, else the captured channel's own, never another's", "[devices]")
+{
+    using fixomic::mac::volumeElement;
+    // The built-in and headset microphones, most USB microphones.
+    REQUIRE(volumeElement(true, {false}, 0) == std::optional<AudioObjectPropertyElement>(0u));
+    REQUIRE(volumeElement(true, {true, true}, 1) == std::optional<AudioObjectPropertyElement>(0u));
+    // An interface with a gain per input: only the one fixomic captures (channel 1 -> element 2), so the
+    // other input (a guitar, a second microphone) keeps its gain.
+    REQUIRE(volumeElement(false, {true, true}, 1) == std::optional<AudioObjectPropertyElement>(2u));
+    REQUIRE(volumeElement(false, {true, true}, 0) == std::optional<AudioObjectPropertyElement>(1u));
+    // The captured channel has no gain of its own: not adjustable, even if another channel has one.
+    REQUIRE_FALSE(volumeElement(false, {false, true, true}, 0).has_value());
+    REQUIRE_FALSE(volumeElement(false, {false, false}, 0).has_value());
+    REQUIRE_FALSE(volumeElement(false, {}, 0).has_value());
+    REQUIRE_FALSE(volumeElement(false, {true}, 3).has_value());   // a channel the device no longer has
+}
+
+TEST_CASE("inputVolume reads the built-in microphone's volume, 0..1 with its decibels", "[devices][hardware]")
+{
+    const auto devices = fixomic::mac::listInputDevices();
+    const auto builtIn = std::find_if(devices.begin(), devices.end(),
+                                      [](const AudioDeviceInfo& d) { return d.uid == "BuiltInMicrophoneDevice"; });
+    REQUIRE(builtIn != devices.end());
+    const auto element = fixomic::mac::inputVolumeElement(builtIn->id, 0);
+    REQUIRE(element == std::optional<AudioObjectPropertyElement>(kAudioObjectPropertyElementMain));
+    const auto volume = fixomic::mac::inputVolume(builtIn->id, *element);
+    REQUIRE(volume.has_value());
+    REQUIRE(volume->scalar >= 0.0f);
+    REQUIRE(volume->scalar <= 1.0f);
+    REQUIRE(volume->decibels.has_value());
+    REQUIRE_FALSE(fixomic::mac::inputVolumeElement(kAudioObjectUnknown, 0).has_value());
+}

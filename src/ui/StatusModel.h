@@ -107,7 +107,17 @@ inline constexpr int kMergedNoticeMaxLines = 3;
 std::vector<Notice> collectNotices(const juce::String& lastWarning, std::optional<mac::PrivacyPane> warningPane,
                                    const std::vector<juce::String>& startupWarnings);
 
+// ---- input clipping -----------------------------------------------------------------------------
+
+// The panel's notice while the microphone clips. `adjustable`: macOS can set its volume (then the
+// notice has a "Regola il volume" button, so the text does not say how).
+juce::String clippingNoticeText(bool adjustable);
+
 // ---- formatting (Italian: decimal comma) --------------------------------------------------------
+
+// An input volume: its decibels rounded, with a sign ("+12 dB", "0 dB", "−8 dB"), or the slider's
+// position as a percentage ("46%") for a device that does not state decibels.
+juce::String formatVolume(float scalar, std::optional<float> decibels);
 
 juce::String formatMs(double milliseconds);                // "12,7 ms"
 juce::String formatLatencyTotal(const LatencyBreakdown&);  // formatMs(totalMs())

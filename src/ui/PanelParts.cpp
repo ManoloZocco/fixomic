@@ -1,5 +1,7 @@
 #include "ui/PanelParts.h"
 
+#include "dsp/Meter.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -18,7 +20,7 @@ float meterX(float db, float width) { return meterFraction(db) * width; }
 
 void LevelMeter::setLevel(float peakDb) {
     const float fraction = live_ ? meterFraction(peakDb) : 0.0f;
-    const bool clipping = live_ && peakDb >= -1.0f;
+    const bool clipping = live_ && peakDb >= Meter::kClipDb;
     if (std::abs(fraction - fraction_) < 0.002f && clipping == clipping_) return;
     fraction_ = fraction;
     clipping_ = clipping;

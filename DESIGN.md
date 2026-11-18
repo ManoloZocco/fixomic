@@ -140,7 +140,8 @@ colour is spent only on state.
 Restrained, cool neutrals from a single stepped ramp per appearance, four state inks, one accent.
 
 ### Primary
-- **Switch Blue** (#2d6bdf / dark #4a8cff): switches that are on, keyboard focus rings. Nothing else.
+- **Switch Blue** (#2d6bdf / dark #4a8cff): switches that are on, the filled part of a slider,
+  keyboard focus rings. Nothing else.
 
 ### State inks (the route line and the meters)
 - **Line Green** (#1e9a52 / #3cc572): Running.
@@ -148,8 +149,8 @@ Restrained, cool neutrals from a single stepped ramp per appearance, four state 
 - **Line Amber** (#b87900 / #f0b43c): global bypass; also the tint of warning notices (degraded).
 - **Line Red** (#d2342b / #ff6259): MicMissing, DriverMissing, UnsupportedSampleRate, Error; a
   clipping meter; the closed station and its label; a plugin that could not be added (picker); in the
-  settings, a microphone without 48 kHz, a failed driver operation or login-item change; a blocked
-  (denied) step of the first-run guide.
+  settings, a microphone without 48 kHz, a microphone that clips (the caption under its level), a
+  failed driver operation or login-item change; a blocked (denied) step of the first-run guide.
 
 ### Neutral
 - **Cool Paper** (#f6f7f9) / **Night Platform** (#1b1e23): panel ground.
@@ -182,7 +183,7 @@ em dash "—" is the placeholder for a value not measured yet.
 ## Layout
 
 360 pt wide, 16 pt edges, height follows the content (≈ 400–430 pt; notices add rows, each plugin
-adds a 32 pt row, the plugin picker ≈ 650 pt, the settings ≈ 620–680 pt, the first-run guide ≈ 280–
+adds a 32 pt row, the plugin picker ≈ 650 pt, the settings ≈ 680–760 pt, the first-run guide ≈ 280–
 360 pt). Order is
 fixed by the spec: state sentence + bypass switch, route strip, notices, levels, echo
 cancellation, chain, latency, footer (Impostazioni… left, Esci right, text aligned to the content
@@ -242,7 +243,12 @@ rounded. Station markers are 11 pt circles with a 2 pt ring of ground where they
   "‹ Impostazioni" header (Body Strong), then groups between hairlines: **Microfono** (Body Strong)
   over a choice list of the input devices (the configured one checked; "<nome> — non collegato" in
   secondary ink while unplugged) and, for a device with more than one input, "Canale" over a
-  segmented control; **Frequenza di campionamento** with "48 kHz" right-aligned in secondary ink
+  segmented control; while the configured one is connected, "Volume" (Body, 72 pt label column) with
+  the slider over its macOS input volume and its decibels at the right in secondary ink ("+12 dB",
+  "0 dB", "−8 dB"; "46%" for a device that states none), then "Livello" with a level meter whose bar
+  starts where the slider's track does, then one caption: "Il segnale satura: …" in Line Red while it
+  clips, otherwise in secondary ink why there is no slider, that the level shows only while an app
+  uses fixomic Mic, or that the volume is the one every app shares; **Frequenza di campionamento** with "48 kHz" right-aligned in secondary ink
   (information, not a control; the UnsupportedSampleRate sentence in Line Red under it) and
   **Buffer** over a segmented control "64 · 1,3 ms | 128 · 2,7 ms | 256 · 5,3 ms"; **Avvio
   all’accesso** with a switch (why it failed in Line Red under it); **Driver** with its status at the
@@ -269,6 +275,10 @@ rounded. Station markers are 11 pt circles with a 2 pt ring of ground where they
   modal: it keeps the panel up while the app loses focus to a system prompt. It opens by itself only
   on a first launch (no config, or an old one never set up); closed early, it is only the reminder
   row from then on.
+- **Slider** (`Theme::drawLinearSlider`, the microphone's volume only): a 4 pt fully rounded track in
+  the track step, filled in the accent up to a 16 pt white knob with a 1 px control edge and the
+  switch knob's soft shadow; focus ring in accent at 45 %; no text box, no scroll-wheel control (the
+  panel scrolls with the trackpad).
 - **Choice list** (`ChoiceList`): 28 pt rows reaching the flat inset past the content edges; a 1.6 pt
   ink check at the content edge on the chosen row, the text 20 pt in (Body; secondary ink when
   dimmed); the flat button's hover fill; rows are radio buttons for accessibility.
@@ -278,9 +288,18 @@ rounded. Station markers are 11 pt circles with a 2 pt ring of ground where they
 - **Setup reminder**: while the guide is not done, the first notice reads "La configurazione
   iniziale non è completa." with a "Completa la configurazione" push button (same amber tint: the
   setup is degraded).
+- **Clipping notice**: while the microphone clips (three 200 ms readings with a block at or above
+  −1 dBFS within 10 s; gone 30 s after the last, so it holds across the pauses of a conversation),
+  the notice after the setup reminder reads "Il microfono satura: chi ti ascolta sente la voce
+  distorta." with a "Regola il volume" push button that opens the settings; for a microphone macOS
+  cannot set, the sentence says to lower it on the microphone or in its app, without a button. Once
+  on screen it stays while the panel is open on the main page (the rows under it never jump during
+  a call). fixomic never lowers the volume by itself. The slider sets only the gain of the channel
+  fixomic captures (the device's main volume, else that channel's own; never another input's).
 - **Menu-bar icon** (`TrayIcon::iconImage`): template image, 20 pt at 2x, 1.5 pt strokes: filled
   microphone (active), outline (waiting), outline crossed by a bar with cut-outs (bypass), outline
-  with a knocked-out "!" badge (problem).
+  with a knocked-out "!" badge (problem). While the microphone clips, the active and bypass icons
+  carry the same "!" badge and the tooltip reads "fixomic — il microfono satura".
 
 ## Do's and Don'ts
 
@@ -288,5 +307,6 @@ rounded. Station markers are 11 pt circles with a 2 pt ring of ground where they
 - Do let the route strip and the meters carry state colour; keep text in ink.
 - Do show "—" for a value not measured yet, never "nan" or 0.
 - Don't add cards, boxed rows or coloured side stripes; groups are space and hairlines.
-- Don't add mixer devices (faders, knobs, peak LEDs, dB readouts that flicker at 30 Hz).
+- Don't add mixer devices to the panel (faders, knobs, peak LEDs, dB readouts that flicker at 30 Hz).
+  The one slider, the microphone's macOS volume, lives in the settings, beside its level.
 - Don't use a state ink for anything that is not state.

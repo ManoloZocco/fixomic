@@ -105,6 +105,43 @@ TEST_CASE("Meter holds a peak louder than the decayed level", "[meter]") {
     REQUIRE(m.peakDb() > -2.0f);
 }
 
+TEST_CASE("Meter counts the blocks that reach -1 dBFS", "[meter]") {
+    Meter m;
+    m.prepare(kSampleRate);
+    REQUIRE(m.clippedBlocks() == 0);
+
+    std::vector<float> block(kBlock, 0.0f);
+    block[3] = 0.88f;   // -1.1 dBFS: loud, not clipping
+    m.push(block.data(), kBlock);
+    REQUIRE(m.clippedBlocks() == 0);
+
+    block[3] = -0.9f;   // -0.9 dBFS
+    m.push(block.data(), kBlock);
+    block[3] = 1.0f;
+    m.push(block.data(), kBlock);
+    REQUIRE(m.clippedBlocks() == 2);
+
+    // The decayed peak of an earlier block does not count again.
+    const std::vector<float> silence(kBlock, 0.0f);
+    m.push(silence.data(), kBlock);
+    REQUIRE(m.clippedBlocks() == 2);
+    REQUIRE(Meter::kClipDb == -1.0f);
+}
+
+TEST_CASE("ProcessingGraph counts input clipping on the raw mic, also under bypass", "[graph][meter]") {
+    Rig rig;
+    std::vector<float> mic(4 * kBlock, 0.0f);
+    mic[5] = 1.0f;
+    mic[kBlock + 5] = 0.95f;
+    std::vector<float> l, r;
+    rig.run(mic, nullptr, l, r);
+    REQUIRE(rig.graph.inputMeter.clippedBlocks() == 2);
+
+    rig.graph.setBypass(true);
+    rig.run(mic, nullptr, l, r);
+    REQUIRE(rig.graph.inputMeter.clippedBlocks() == 4);
+}
+
 TEST_CASE("ProcessingGraph bypass copies mic to both channels and skips the chain", "[graph]") {
     Rig rig;
     rig.graph.setBypass(true);

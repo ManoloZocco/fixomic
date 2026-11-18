@@ -285,15 +285,18 @@ Mic**.
 Sotto il percorso possono comparire avvisi su fondo colorato. Per esempio, quando l'audio di
 sistema non arriva (*Permesso audio di sistema negato: la cancellazione dell'eco è disattivata. …*),
 o quando un plugin non si è caricato all'avvio. Alcuni avvisi hanno il pulsante **Apri
-Impostazioni**, che apre la pagina giusta di Impostazioni di Sistema. Se gli avvisi all'avvio sono
+Impostazioni**, che apre la pagina giusta di Impostazioni di Sistema. Quando il microfono satura
+compare *Il microfono satura: chi ti ascolta sente la voce distorta.*, con il pulsante **Regola il
+volume** (vedi [La voce arriva distorta](#la-voce-arriva-distorta)). Se gli avvisi all'avvio sono
 più di due, sono riuniti in uno solo: *N avvisi all’avvio: …*
 
 ### I livelli
 
 **Ingresso** è il livello del microfono. **Uscita** è quello che esce da fixomic Mic, dopo la
 cancellazione dell'eco e i plugin. La scala va da −60 dB (barra vuota) a 0 dB, con le tacche a
-−40, −20 e −10. Se una barra diventa rossa, il segnale è quasi al massimo (sopra −1 dB): abbassa il
-guadagno del microfono o regola i plugin. Le barre si muovono solo quando fixomic è *Attivo*.
+−40, −20 e −10. Se una barra diventa rossa, il segnale è quasi al massimo (sopra −1 dB). Se è
+**Ingresso**, abbassa il volume del microfono in **Impostazioni → Microfono → Volume**; se è solo
+**Uscita**, regola i plugin. Le barre si muovono solo quando fixomic è *Attivo*.
 
 ### Cancellazione eco
 
@@ -330,7 +333,7 @@ L'icona mostra lo stato anche a pannello chiuso:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/tray-dark.png">
-  <img src="screenshots/tray-light.png" width="352" alt="Le quattro icone di fixomic: Attivo, In attesa, Bypass, Problema">
+  <img src="screenshots/tray-light.png" width="440" alt="Le icone di fixomic: Attivo, In attesa, Bypass, Problema, Satura">
 </picture>
 
 - **Attivo:** il microfono è pieno.
@@ -338,6 +341,10 @@ L'icona mostra lo stato anche a pannello chiuso:
 - **Bypass:** una barra attraversa il microfono.
 - **Problema:** un punto esclamativo in basso a destra. Il microfono manca, il driver non è
   installato, il microfono non supporta 48 kHz, o c'è un errore.
+- **Satura:** il microfono pieno con il punto esclamativo. La voce esce, ma il microfono satura e
+  chi ti ascolta la sente distorta (vedi [La voce arriva distorta](#la-voce-arriva-distorta)). Lo
+  stesso punto esclamativo compare sull'icona del bypass. Se tieni il puntatore sull'icona compare
+  *fixomic — il microfono satura*.
 
 ## I plugin
 
@@ -436,6 +443,17 @@ pannello.
   c'è). Se il microfono scelto è scollegato, resta nell'elenco come *nome — non collegato*. Se il
   microfono ha più ingressi, per esempio una scheda audio, sotto compare **Canale**: scegli quello
   a cui è collegato il microfono (*Canale 1*, *Canale 2*…). fixomic usa un solo canale.
+
+  Quando il microfono scelto è collegato, sotto ci sono **Volume** e **Livello**:
+  - **Volume** è il volume d'ingresso del microfono in macOS, con il suo valore in dB a destra. È
+    lo stesso di *Impostazioni di Sistema → Suono → Ingresso* e di *Configurazione Audio MIDI*: vale
+    anche per le altre app. Lì macOS lo fa regolare solo per l'ingresso predefinito, qui lo regoli
+    anche quando non lo è. Se macOS non può regolare il volume del microfono, il cursore non c'è
+    e compare *macOS non può regolare il volume di questo microfono.*
+  - **Livello** è il livello del microfono, come **Ingresso** nel pannello, così regoli il volume
+    guardandolo. Si muove solo mentre un'app usa fixomic Mic. Se il microfono satura, sotto compare
+    in rosso *Il segnale satura: abbassa il volume finché, quando parli, il livello non arriva più
+    al rosso.*
 - **Frequenza di campionamento.** Sempre *48 kHz*. Se il microfono scelto non la supporta, qui
   compare *Questo microfono non supporta 48 kHz*.
 - **Buffer.** Quanti campioni fixomic elabora alla volta: *64 · 1,3 ms*, *128 · 2,7 ms* (il
@@ -573,6 +591,27 @@ La catena e le impostazioni restano.
   possono silenziare l'audio che fixomic manda a fixomic Mic: escludi fixomic da quelle utility.
 - Controlla che l'app di chiamata non ti abbia messo in muto, e che fixomic sia aperto: senza
   fixomic, fixomic Mic dà silenzio.
+
+### La voce arriva distorta
+
+Se gli altri ti sentono "rotto" o gracchiante, di solito il microfono satura: il suo volume in macOS
+è troppo alto e il segnale arriva al massimo prima di qualsiasi plugin. fixomic se ne accorge da
+solo mentre lo usi: l'icona nella barra dei menu prende il punto esclamativo e il pannello mostra
+*Il microfono satura: chi ti ascolta sente la voce distorta.* Il suo pulsante **Regola il volume**
+apre le impostazioni:
+
+1. Tieni aperta l'app di chiamata, così fixomic è *Attivo* e **Livello** si muove.
+2. Parla come in chiamata e abbassa **Volume** finché il livello non arriva più al rosso. Un buon
+   punto: la voce normale arriva tra le tacche −20 e −10, quella più forte resta sotto il rosso.
+
+Il microfono delle cuffie sul jack del MacBook, per esempio, arriva fino a +12 dB: spesso basta 0 dB. Se il
+microfono non ha un volume che macOS può regolare, abbassalo dal microfono stesso o dalla sua app.
+Se satura solo **Uscita**, la colpa è di un plugin: abbassane il guadagno.
+
+Non riesci a scegliere il microfono in *Impostazioni di Sistema → Suono → Ingresso*, perché la
+scelta torna subito su un altro? Di solito un'altra app impone il suo ingresso preferito, per
+esempio un'utility che gestisce i dispositivi audio. Con fixomic non serve: il volume lo regoli
+dalle sue impostazioni.
 
 ### fixomic Mic non compare nelle app
 

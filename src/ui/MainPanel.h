@@ -24,7 +24,8 @@ namespace fixomic::ui {
 
 // The menu-bar panel, ~360 pt wide, rows in the spec's order: state sentence + global bypass
 // switch and the route strip; notices ("Completa la configurazione" while the first-run guide is not
-// done, the backend warning, plugins not restored); input / output levels; echo cancellation switch
+// done; "Il microfono satura…" with "Regola il volume", which opens the settings, while the microphone
+// clips; the backend warning, plugins not restored); input / output levels; echo cancellation switch
 // + echo removed; the chain section; total latency with its breakdown; "Impostazioni…" and quit.
 //
 // The chain section is "Catena" over the ChainList, or the PluginPicker in its place while a plugin
@@ -121,6 +122,13 @@ private:
 
     std::unique_ptr<NoticeRow> setupRow_;   // "Completa la configurazione"
     bool setupReminder_ = false;
+    // "Il microfono satura…", while AppController::inputClipping(); with "Regola il volume" when macOS
+    // can set the microphone's volume. Rebuilt when that changes. Once on screen it stays while the
+    // panel is open on the main page, so the rows under it do not jump during a call; it goes when the
+    // panel closes or another page opens, if the clipping has stopped by then.
+    void updateClippingRow();
+    std::unique_ptr<NoticeRow> clipRow_;
+    std::optional<bool> clipRowAdjustable_;   // the row's kind; nullopt: no row
     std::vector<Notice> notices_;
     std::vector<std::unique_ptr<NoticeRow>> noticeRows_;
 

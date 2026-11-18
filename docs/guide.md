@@ -285,15 +285,18 @@ Notices on a coloured background can appear under the route. For example, when t
 not arrive (*Permesso audio di sistema negato: la cancellazione dell'eco è disattivata. …*, system
 audio permission denied: echo cancellation is off), or when a plugin did not load at launch. Some
 have an **Apri Impostazioni** (open Settings) button, which opens the right page of System Settings.
-When there are more than two launch notices, they are merged into one: *N avvisi all’avvio: …*
+When the microphone clips, *Il microfono satura: chi ti ascolta sente la voce distorta.* (the
+microphone clips: whoever listens hears your voice distorted) appears, with a **Regola il volume**
+(adjust the volume) button (see [My voice sounds distorted](#my-voice-sounds-distorted)). When there are more than two launch notices, they are merged into one: *N avvisi all’avvio: …*
 (N notices at launch).
 
 ### Levels
 
 **Ingresso** (input) is the microphone's level. **Uscita** (output) is what comes out of fixomic Mic,
 after echo cancellation and the plugins. The scale goes from −60 dB (empty bar) to 0 dB, with marks
-at −40, −20 and −10. If a bar turns red, the signal is close to the maximum (above −1 dB): lower the
-microphone's gain or adjust the plugins. The bars move only while fixomic is *Attivo*.
+at −40, −20 and −10. If a bar turns red, the signal is close to the maximum (above −1 dB). If it is
+**Ingresso**, lower the microphone's volume in **Impostazioni → Microfono → Volume**; if only
+**Uscita** turns red, adjust the plugins. The bars move only while fixomic is *Attivo*.
 
 ### Echo cancellation
 
@@ -330,7 +333,7 @@ The icon shows the status even when the panel is closed:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/tray-dark.png">
-  <img src="screenshots/tray-light.png" width="352" alt="fixomic's four icons: Attivo, In attesa, Bypass, Problema">
+  <img src="screenshots/tray-light.png" width="440" alt="fixomic's icons: Attivo, In attesa, Bypass, Problema, Satura">
 </picture>
 
 - **Attivo** (active): the microphone is filled.
@@ -338,6 +341,10 @@ The icon shows the status even when the panel is closed:
 - **Bypass**: a bar crosses the microphone.
 - **Problema** (problem): an exclamation mark at the bottom right. The microphone is missing, the
   driver is not installed, the microphone does not support 48 kHz, or there is an error.
+- **Satura** (clipping): the filled microphone with the exclamation mark. Your voice goes out, but the
+  microphone clips and whoever listens hears it distorted (see
+  [My voice sounds distorted](#my-voice-sounds-distorted)). The same mark appears on the bypass icon.
+  Hovering over the icon shows *fixomic — il microfono satura*.
 
 ## Plugins
 
@@ -436,6 +443,19 @@ the panel.
   collegato* (not connected). If the microphone has several inputs, for example an audio interface,
   **Canale** (channel) appears below: choose the one the microphone is plugged into (*Canale 1*,
   *Canale 2*…). fixomic uses a single channel.
+
+  While the chosen microphone is connected, **Volume** and **Livello** (level) follow:
+  - **Volume** is the microphone's input volume in macOS, with its value in dB at the right. It is the
+    same as in *System Settings → Sound → Input* and in *Audio MIDI Setup*: it applies to the other
+    apps too. macOS lets you change it there only for the default input; here you change it even
+    when the microphone is not the default. If macOS cannot set the microphone's volume, there is no
+    slider and *macOS non può regolare il volume di questo microfono.* (macOS cannot set this
+    microphone's volume) appears.
+  - **Livello** is the microphone's level, like **Ingresso** in the panel, so you can set the volume
+    while watching it. It moves only while an app uses fixomic Mic. If the microphone clips, *Il
+    segnale satura: abbassa il volume finché, quando parli, il livello non arriva più al rosso.* (the
+    signal clips: lower the volume until the level no longer reaches the red when you speak)
+    appears in red below it.
 - **Frequenza di campionamento** (sample rate). Always *48 kHz*. If the chosen microphone does not
   support it, *Questo microfono non supporta 48 kHz* appears here.
 - **Buffer.** How many samples fixomic processes at a time: *64 · 1,3 ms*, *128 · 2,7 ms* (the
@@ -573,6 +593,25 @@ The chain and the settings are kept.
   Mic: leave fixomic out of those utilities.
 - Check that the call app has not muted you, and that fixomic is open: without fixomic, fixomic Mic
   gives silence.
+
+### My voice sounds distorted
+
+If the others hear you "broken" or crackling, the microphone usually clips: its macOS volume is too
+high and the signal reaches the maximum before any plugin. fixomic notices it by itself while you use
+it: the menu-bar icon gets the exclamation mark and the panel shows *Il microfono satura: chi ti
+ascolta sente la voce distorta.* Its **Regola il volume** button opens the settings:
+
+1. Keep the call app open, so fixomic is *Attivo* and **Livello** moves.
+2. Speak as in a call and lower **Volume** until the level no longer reaches the red. A good point:
+   your normal voice reaches between the −20 and −10 marks, the loudest stays below the red.
+
+The microphone of headphones on the MacBook's jack, for example, goes up to +12 dB: 0 dB is often
+enough. If macOS cannot set the microphone's volume, lower it on the microphone itself or in its app.
+If only **Uscita** clips, a plugin is the cause: lower its gain.
+
+You cannot choose the microphone in *System Settings → Sound → Input*, because the choice jumps back
+to another one at once? Usually another app enforces its own preferred input, for example a utility
+that manages audio devices. With fixomic you do not need to: set the volume in its settings.
 
 ### fixomic Mic does not show up in the apps
 

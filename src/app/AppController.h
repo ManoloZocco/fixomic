@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/ClipWatch.h"
 #include "core/Config.h"
 #include "core/ConfigStore.h"
 #include "core/LatencyBudget.h"
@@ -142,6 +143,19 @@ public:
     // Of the open IO; when closed, an estimate from the config (no device frames).
     LatencyBreakdown latency() const;
     std::vector<mac::AudioDeviceInfo> inputDevices() const;
+    // The microphone clips (ClipWatch over the input meter, read by the timer while Running): the
+    // menu-bar icon and the panel say so. A change notifies, and is logged.
+    bool inputClipping() const;
+
+    // ---- microphone volume ---------------------------------------------------------------------
+    // The configured microphone's input volume, for the channel fixomic captures (mac::inputVolumeElement):
+    // the one macOS and every app share. nullopt when no microphone is configured, it is not connected,
+    // or macOS cannot set that volume. Two HAL reads, cheap enough for the panel's meter timer, which is
+    // how a change made elsewhere (Audio MIDI Setup) reaches the settings: no notification for it.
+    std::optional<mac::InputVolume> inputVolume() const;
+    // Sets it (0..1). False when it cannot. The clipping state starts over (the level is changing): a
+    // notification follows only when that turned it off.
+    bool setInputVolume(float scalar);
     // One line about the open IO (aggregate id, IOProc callbacks, tap) and the Core Audio restarts
     // handled so far; for logs and the --status developer command.
     juce::String ioDiagnostics() const;
@@ -197,6 +211,7 @@ private:
     void handleServiceRestart();
     void rememberInputName();   // stores the configured microphone's name when it is not stored yet
     void restoreChain();        // the chain from config_, guarded by the restore marker
+    void findInputVolume();     // volumeTarget_ for the configured microphone and channel
 
     ConfigStore store_;
     bool onboardingFlagStored_ = false;   // declared before config_: set while config_ loads
@@ -216,6 +231,14 @@ private:
     mac::PropertyWatcher serviceWatcher_;   // kAudioHardwarePropertyServiceRestarted
     int serviceRestarts_ = 0;               // handled so far
     bool aecActive_ = false;                // as last notified (see timerCallback)
+    ClipWatch clipWatch_;
+    // Where the configured microphone's volume is (device, element), while it is connected and has one;
+    // found again when the devices or the config change.
+    struct VolumeTarget {
+        AudioObjectID device;
+        AudioObjectPropertyElement element;
+    };
+    std::optional<VolumeTarget> volumeTarget_;
 
     std::vector<juce::String> startupWarnings_;
     juce::String lastSaveError_;

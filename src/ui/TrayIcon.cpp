@@ -58,9 +58,30 @@ juce::Path microphoneCradle() {
 
 const juce::Rectangle<float> kCapsule{14.0f, 3.5f, 12.0f, 20.0f};
 
+// A badge with "!" at the bottom right, cut out of what is under it.
+void drawProblemBadge(juce::Image& image) {
+    const juce::Point<float> centre{30.5f, 30.5f};
+    juce::Path clearance;
+    clearance.addEllipse(juce::Rectangle<float>(19.0f, 19.0f).withCentre(centre));
+    knockOut(image, clearance);
+    {
+        juce::Graphics g(image);
+        g.setColour(juce::Colours::black);
+        g.fillEllipse(juce::Rectangle<float>(14.0f, 14.0f).withCentre(centre));
+    }
+    juce::Path mark;
+    mark.addRoundedRectangle(centre.x - 1.4f, centre.y - 4.8f, 2.8f, 6.0f, 1.4f);
+    mark.addEllipse(juce::Rectangle<float>(2.9f, 2.9f).withCentre({centre.x, centre.y + 3.6f}));
+    knockOut(image, mark);
+}
+
 } // namespace
 
-juce::Image TrayIcon::iconImage(StatusKind kind) {
+juce::String trayTooltip(bool clipping) {
+    return clipping ? juce::String::fromUTF8("fixomic \u2014 il microfono satura") : juce::String("fixomic");
+}
+
+juce::Image TrayIcon::iconImage(StatusKind kind, bool clipping) {
     juce::Image image(juce::Image::ARGB, kIconPixels, kIconPixels, true);
     {
         juce::Graphics g(image);
@@ -83,22 +104,9 @@ juce::Image TrayIcon::iconImage(StatusKind kind) {
         juce::Graphics g(image);
         g.setColour(juce::Colours::black);
         g.fillPath(bar);
-    } else if (kind == StatusKind::Problem) {
-        // A badge with "!" at the bottom right.
-        const juce::Point<float> centre{30.5f, 30.5f};
-        juce::Path clearance;
-        clearance.addEllipse(juce::Rectangle<float>(19.0f, 19.0f).withCentre(centre));
-        knockOut(image, clearance);
-        {
-            juce::Graphics g(image);
-            g.setColour(juce::Colours::black);
-            g.fillEllipse(juce::Rectangle<float>(14.0f, 14.0f).withCentre(centre));
-        }
-        juce::Path mark;
-        mark.addRoundedRectangle(centre.x - 1.4f, centre.y - 4.8f, 2.8f, 6.0f, 1.4f);
-        mark.addEllipse(juce::Rectangle<float>(2.9f, 2.9f).withCentre({centre.x, centre.y + 3.6f}));
-        knockOut(image, mark);
     }
+    if (kind == StatusKind::Problem || (clipping && (kind == StatusKind::Active || kind == StatusKind::Bypass)))
+        drawProblemBadge(image);
     return image;
 }
 
@@ -106,7 +114,7 @@ TrayIcon::TrayIcon(AppController& app) : app_(app), window_(app) {
     window_.panel().onQuit = [this] {
         if (onQuit) onQuit();
     };
-    setIconTooltip("fixomic");
+    setIconTooltip(trayTooltip(false));
     refreshStatus();
 }
 
@@ -122,10 +130,12 @@ const StatusPresentation& TrayIcon::status() const { return model_.current(); }
 void TrayIcon::refreshStatus() {
     const double now = nowSeconds();
     const auto& status = model_.update(snapshotOf(app_), now);
-    if (iconShown_ != status.kind) {
-        const auto image = iconImage(status.kind);
+    const IconLook look{status.kind, app_.inputClipping()};
+    if (iconShown_ != look) {
+        const auto image = iconImage(look.kind, look.clipping);
         setIconImage(image, image);
-        iconShown_ = status.kind;
+        if (!iconShown_ || iconShown_->clipping != look.clipping) setIconTooltip(trayTooltip(look.clipping));
+        iconShown_ = look;
     }
     window_.panel().refresh(status);
 
@@ -213,26 +223,33 @@ namespace {
 
 class TrayIconSheet final : public juce::Component {
 public:
-    TrayIconSheet() { setSize(4 * 88, 76); }
+    TrayIconSheet() { setSize(5 * 88, 76); }
 
     void paint(juce::Graphics& g) override {
         const auto& p = Theme::palette(*this);
         g.fillAll(p.background);
-        const std::pair<StatusKind, const char*> icons[] = {{StatusKind::Active, "Attivo"},
-                                                            {StatusKind::Waiting, "In attesa"},
-                                                            {StatusKind::Bypass, "Bypass"},
-                                                            {StatusKind::Problem, "Problema"}};
+        struct Icon {
+            StatusKind kind;
+            bool clipping;
+            const char* name;
+        };
+        const Icon icons[] = {{StatusKind::Active, false, "Attivo"},
+                              {StatusKind::Waiting, false, "In attesa"},
+                              {StatusKind::Bypass, false, "Bypass"},
+                              {StatusKind::Problem, false, "Problema"},
+                              {StatusKind::Active, true, "Satura"}};
         g.setFont(Theme::font(TextStyle::Micro));
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 5; ++i) {
             const float x = static_cast<float>(i * 88);
             // A strip of menu bar, then the icon at its real size, tinted like a template image.
             g.setColour(p.hover);
             g.fillRoundedRectangle(x + 24.0f, 12.0f, 40.0f, 30.0f, 6.0f);
             g.setColour(p.text);
-            g.drawImage(TrayIcon::iconImage(icons[i].first), juce::Rectangle<float>(x + 34.0f, 17.0f, 20.0f, 20.0f),
-                        juce::RectanglePlacement::stretchToFit, true);
+            g.drawImage(TrayIcon::iconImage(icons[i].kind, icons[i].clipping),
+                        juce::Rectangle<float>(x + 34.0f, 17.0f, 20.0f, 20.0f), juce::RectanglePlacement::stretchToFit,
+                        true);
             g.setColour(p.textSecondary);
-            g.drawText(icons[i].second, juce::Rectangle<float>(x, 50.0f, 88.0f, 16.0f), juce::Justification::centred);
+            g.drawText(icons[i].name, juce::Rectangle<float>(x, 50.0f, 88.0f, 16.0f), juce::Justification::centred);
         }
     }
 };

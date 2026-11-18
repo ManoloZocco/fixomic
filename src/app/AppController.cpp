@@ -42,6 +42,7 @@ AppController::AppController(Options options)
                           post([](AppController& c) {
                               c.engine_.onMicListChanged();
                               c.rememberInputName();
+                              c.findInputVolume();   // the configured microphone came or went
                               c.notify();   // the list of selectable microphones changed
                           });
                       }),
@@ -87,6 +88,7 @@ AppController::AppController(Options options)
 
     engine_.setConfig(config_);
     rememberInputName();
+    findInputVolume();
     // Stated soon, not only at quit: the next launch tells a first launch (the guide opens by itself)
     // from a guide closed early (only the panel's reminder row), see ui::launchGuide.
     if (!onboardingFlagStored_) scheduleSave();
@@ -157,6 +159,7 @@ void AppController::handleServiceRestart() {
     // itself (measured, docs/notes/aggregate.md); removing and adding them here raced with that and
     // once left this process with a device list that no longer changed.
     engine_.onServiceRestarted();   // the IO died with the old coreaudiod: closed, re-evaluated
+    findInputVolume();              // device ids may have changed
     notify();                       // the device list is being rebuilt
 }
 
@@ -167,6 +170,11 @@ void AppController::timerCallback() {
     // open, or never without a reference): a model change for the panel's latency row.
     if (const bool aecActive = backend_.ioOpen() && graph_.aecActive(); aecActive != aecActive_) {
         aecActive_ = aecActive;
+        notify();
+    }
+    if (clipWatch_.update(graph_.inputMeter.clippedBlocks(), engine_.state() == EngineState::Running,
+                          nowMs() / 1000.0)) {
+        juce::Logger::writeToLog(clipWatch_.clipping() ? "input clipping: on" : "input clipping: off");
         notify();
     }
     if (firstUnsavedChange_ >= 0.0) {
@@ -215,6 +223,7 @@ void AppController::updateConfig(std::function<void(Config&)> edit) {
     next.chain = config_.chain;   // owned by the controller
     config_ = std::move(next);
     engine_.setConfig(config_);
+    findInputVolume();
     changed();
 }
 
@@ -338,6 +347,35 @@ juce::String AppController::ioDiagnostics() const {
         text << "io closed";
     }
     return text << ", Core Audio restarts handled " << serviceRestarts_;
+}
+
+bool AppController::inputClipping() const { return clipWatch_.clipping(); }
+
+// ---- microphone volume ------------------------------------------------------------------------
+
+std::optional<mac::InputVolume> AppController::inputVolume() const {
+    if (!volumeTarget_) return std::nullopt;
+    return mac::inputVolume(volumeTarget_->device, volumeTarget_->element);
+}
+
+bool AppController::setInputVolume(float scalar) {
+    if (!volumeTarget_ || !mac::setInputVolume(volumeTarget_->device, volumeTarget_->element, scalar)) return false;
+    const bool wasClipping = clipWatch_.clipping();
+    clipWatch_.reset();
+    if (wasClipping) {
+        juce::Logger::writeToLog("input clipping: off (volume changed)");
+        notify();
+    }
+    return true;
+}
+
+void AppController::findInputVolume() {
+    volumeTarget_.reset();
+    if (config_.inputDeviceUid.isEmpty()) return;
+    const auto device = mac::findDeviceByUid(config_.inputDeviceUid);
+    if (!device) return;
+    if (const auto element = mac::inputVolumeElement(*device, config_.inputChannel))
+        volumeTarget_ = VolumeTarget{*device, *element};
 }
 
 // ---- platform services ------------------------------------------------------------------------

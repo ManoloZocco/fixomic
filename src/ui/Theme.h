@@ -24,7 +24,7 @@ struct Palette {
     juce::Colour control;         // push button fill
     juce::Colour controlBorder;   // push button edge
     juce::Colour hover;           // flat button hover / pressed fill
-    juce::Colour accent;          // switch on, focus ring
+    juce::Colour accent;          // switch on, a slider's filled part, focus ring
     juce::Colour onAccent;        // switch knob
     juce::Colour active;          // Running
     juce::Colour waiting;         // Idle, Starting, waiting for a permission
@@ -52,7 +52,8 @@ enum class TextStyle {
 // TextButton styles: property "fixomic.style" = "flat" (borderless, body text: footer, links),
 // "flat-caption" (borderless, caption text: beside a push button) or default (push).
 // TextEditor (the plugin picker's search field): the push button's fill, edge and radius; focus ring
-// in the accent.
+// in the accent. Horizontal Slider (the microphone volume): a 4 pt track, filled in the accent up to a
+// white 16 pt knob with the switch knob's shadow, as macOS draws its own sliders.
 class Theme : public juce::LookAndFeel_V4, private juce::DarkModeSettingListener {
 public:
     explicit Theme(Appearance = Appearance::System);
@@ -90,6 +91,10 @@ public:
     juce::Font getPopupMenuFont() override;
     void fillTextEditorBackground(juce::Graphics&, int width, int height, juce::TextEditor&) override;
     void drawTextEditorOutline(juce::Graphics&, int width, int height, juce::TextEditor&) override;
+    void drawLinearSlider(juce::Graphics&, int x, int y, int width, int height, float sliderPos, float minSliderPos,
+                          float maxSliderPos, juce::Slider::SliderStyle, juce::Slider&) override;
+    int getSliderThumbRadius(juce::Slider&) override;
+    static constexpr int kSliderThumbRadius = 8;
 
 private:
     void darkModeSettingChanged() override;

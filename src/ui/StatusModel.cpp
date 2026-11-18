@@ -141,7 +141,22 @@ std::vector<Notice> collectNotices(const juce::String& lastWarning, std::optiona
     return notices;
 }
 
+// ---- input clipping ---------------------------------------------------------------------------
+
+juce::String clippingNoticeText(bool adjustable) {
+    const auto text = utf8("Il microfono satura: chi ti ascolta sente la voce distorta.");
+    return adjustable ? text : text + " Abbassa il volume dal microfono o dalla sua app.";
+}
+
 // ---- formatting -------------------------------------------------------------------------------
+
+juce::String formatVolume(float scalar, std::optional<float> decibels) {
+    if (!decibels || !std::isfinite(*decibels))
+        return juce::String(static_cast<int>(std::lround(juce::jlimit(0.0f, 1.0f, scalar) * 100.0f))) + "%";
+    const long db = std::lround(*decibels);
+    if (db == 0) return "0 dB";
+    return (db > 0 ? juce::String("+") : utf8("\u2212")) + juce::String(std::labs(db)) + " dB";
+}
 
 juce::String formatMs(double milliseconds) { return italianDecimal(milliseconds) + " ms"; }
 

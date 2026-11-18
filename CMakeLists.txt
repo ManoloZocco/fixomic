@@ -25,6 +25,7 @@ include(cmake/Dependencies.cmake)
 
 # ---- core library (everything except src/app and the UI on top of it) --------------------------
 add_library(fixomic_core STATIC
+    src/core/ClipWatch.cpp
     src/core/Config.cpp
     src/core/ConfigStore.cpp
     src/core/LatencyBudget.cpp
