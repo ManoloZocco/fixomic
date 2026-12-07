@@ -1,0 +1,95 @@
+#pragma once
+
+#include <vector>
+
+namespace fixomic::voice {
+
+// Small DSP building blocks for the built-in voice processor. Everything is computed from the
+// sample rate passed in; nothing assumes 48 kHz.
+
+// Decibels <-> linear gain. gainToDb() returns -200 for a gain <= 0.
+float dbToGain(float db) noexcept;
+float gainToDb(float gain) noexcept;
+
+// Coefficient of a one-pole smoother with time constant timeMs: 1 - exp(-1 / (tau * fs)).
+// timeMs <= 0 gives 1 (no smoothing).
+float onePoleCoefficient(float timeMs, double sampleRate) noexcept;
+
+enum class SvfShape { lowpass, bandpass, highpass, bell, lowShelf, highShelf };
+
+// Zero-delay-feedback state variable filter (trapezoidal integration, after Andrew Simper's
+// "SvfLinearTrapOptimised2"), mono. bandpass has unity gain at the centre; bell and the shelves
+// have gainDb at the centre / far from the corner.
+//
+// Threading: setup() and reset() are cheap and allocation-free; call them from the thread that
+// also calls process()/split(), or while those are not running. process() and split() never
+// allocate, lock or log.
+class Svf {
+public:
+    struct Bands {
+        float low = 0.0f;
+        float band = 0.0f;
+        float high = 0.0f;
+    };
+
+    // hz is clamped to [10, 0.49 * sampleRate]. Keeps the filter state, so it can be called while
+    // processing to retune.
+    void setup(SvfShape shape, double sampleRate, float hz, float q, float gainDb = 0.0f) noexcept;
+    void reset() noexcept;
+
+    float process(float x) noexcept;
+
+    // Exact decomposition x = low + k() * band + high, whatever the shape set by setup().
+    Bands split(float x) noexcept;
+
+    // The damping k (1 / Q, or 1 / (Q * A) for a bell) the filter currently uses.
+    float k() const noexcept { return k_; }
+
+private:
+    SvfShape shape_ = SvfShape::lowpass;
+    float a1_ = 0.0f;
+    float a2_ = 0.0f;
+    float a3_ = 0.0f;
+    float k_ = 1.0f;
+    float gainA_ = 1.0f; // A = 10^(gainDb / 40)
+    float ic1_ = 0.0f;
+    float ic2_ = 0.0f;
+};
+
+// Fixed-size delay line of whole samples.
+//
+// Threading: prepare() allocates and must run off the audio thread; reset() and push() never
+// allocate.
+class DelayLine {
+public:
+    // Room for delays up to maxDelay samples (clamped to >= 0). Clears the history.
+    void prepare(int maxDelay);
+    void reset() noexcept;
+
+    // Writes x and returns the sample written `delay` calls ago (delay 0 returns x). delay is
+    // clamped to [0, maxDelay]. Returns x unchanged if the line was never prepared.
+    float push(float x, int delay) noexcept;
+
+private:
+    std::vector<float> buffer_;
+    int writeIndex_ = 0;
+};
+
+// One-pole running mean of x^2.
+//
+// Threading: all methods are allocation-free.
+class MeanSquare {
+public:
+    void setTime(float ms, double sampleRate) noexcept;
+    void reset() noexcept;
+
+    // Updates the mean with x and returns it.
+    float process(float x) noexcept;
+    float value() const noexcept { return value_; }
+
+private:
+    float coefficient_ = 1.0f;
+    float value_ = 0.0f;
+};
+
+} // namespace fixomic::voice
