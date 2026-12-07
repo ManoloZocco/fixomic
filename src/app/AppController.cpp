@@ -4,6 +4,7 @@
 #include "platform/mac/DriverInstaller.h"
 #include "platform/mac/LoginItem.h"
 #include "ui/SetupModel.h"
+#include "voice/VoiceChain.h"
 
 #include <stdexcept>
 
@@ -35,7 +36,12 @@ AppController::AppController(Options options)
       graph_(aec_, chain_),
       backend_(graph_, aec_, chain_, [this] { return config_; }),
       engine_(backend_, [] { return nowMs() / 1000.0; }),
-      demand_([this](bool inUse) { post([inUse](AppController& c) { c.engine_.onDemandChanged(inUse); }); }),
+      demand_([this](bool inUse) {
+          post([inUse](AppController& c) {
+              c.appDemand_ = inUse;
+              c.updateDemand();
+          });
+      }),
       wake_([this] { post([](AppController& c) { c.engine_.onSystemWake(); }); }),
       devicesWatcher_(kAudioObjectSystemObject, systemProperty(kAudioHardwarePropertyDevices),
                       [this] {
@@ -43,6 +49,7 @@ AppController::AppController(Options options)
                               c.engine_.onMicListChanged();
                               c.rememberInputName();
                               c.findInputVolume();   // the configured microphone came or went
+                              c.updateVoiceMicrophones();
                               c.notify();   // the list of selectable microphones changed
                           });
                       }),
@@ -58,7 +65,13 @@ AppController::AppController(Options options)
     restoreChain();
 
     chain_.onChanged = [this] { post([](AppController& c) { c.changed(); }); };
-    chain_.onPluginStateChanged = [this] { post([](AppController& c) { c.scheduleSave(); }); };
+    // The row shows fixomic Voce's preset: a change of its state is a change of the model too.
+    chain_.onPluginStateChanged = [this] {
+        post([](AppController& c) {
+            c.scheduleSave();
+            c.notify();
+        });
+    };
     windows_.onClosed = [this](juce::AudioPluginInstance&) { scheduleSave(); };
     // The backend holds the current warning (each open attempt starts without one): notify only.
     backend_.onWarning = [this](mac::WarningKind, juce::String) { post([](AppController& c) { c.notify(); }); };
@@ -89,6 +102,7 @@ AppController::AppController(Options options)
     engine_.setConfig(config_);
     rememberInputName();
     findInputVolume();
+    updateVoiceMicrophones();   // the chain was restored above
     // Stated soon, not only at quit: the next launch tells a first launch (the guide opens by itself)
     // from a guide closed early (only the panel's reminder row), see ui::launchGuide.
     if (!onboardingFlagStored_) scheduleSave();
@@ -163,9 +177,27 @@ void AppController::handleServiceRestart() {
     notify();                       // the device list is being rebuilt
 }
 
+void AppController::updateDemand() { engine_.onDemandChanged(appDemand_ || learnDemand_); }
+
+void AppController::updateVoiceMicrophones() {
+    const auto voices = voice::voiceProcessors(chain_);
+    if (voices.empty()) return;   // no HAL reads for a volume nobody uses
+    const auto volume = inputVolume();
+    const voice::MicKey key{config_.inputDeviceUid, config_.inputChannel};
+    const std::optional<float> volumeDb = volume ? volume->decibels : std::nullopt;
+    for (auto* voice : voices) voice->setMicrophone(key, config_.inputDeviceName, volumeDb);
+}
+
 void AppController::timerCallback() {
     engine_.tick();
     chain_.collectGarbage();
+    // "Impara" needs the microphone open before anything reads fixomic Mic. Asked only on a change; the
+    // request falls when the learning ends or its slot goes away.
+    if (const bool learning = voice::anyVoiceLearning(chain_); learning != learnDemand_) {
+        learnDemand_ = learning;
+        updateDemand();
+    }
+    updateVoiceMicrophones();   // the volume may have changed elsewhere
     // The open IO's latency counts the AEC only once it processes (from the first blocks after the
     // open, or never without a reference): a model change for the panel's latency row.
     if (const bool aecActive = backend_.ioOpen() && graph_.aecActive(); aecActive != aecActive_) {
@@ -224,6 +256,7 @@ void AppController::updateConfig(std::function<void(Config&)> edit) {
     config_ = std::move(next);
     engine_.setConfig(config_);
     findInputVolume();
+    updateVoiceMicrophones();   // another microphone, or none
     changed();
 }
 
@@ -271,10 +304,12 @@ juce::String AppController::addPlugin(const juce::PluginDescription& description
     auto instance = catalog_.factory()(description, kSampleRate, config_.bufferSize, error);
     if (instance == nullptr) return failure(error);
     try {
-        chain_.add(std::move(instance));
+        // fixomic Voce cleans the voice before anything else touches it.
+        chain_.add(std::move(instance), voice::VoiceProcessor::isVoice(description) ? 0 : -1);
     } catch (const std::exception& e) {
         return failure(e.what());
     }
+    updateVoiceMicrophones();
     return {};
 }
 
@@ -301,7 +336,13 @@ void AppController::setEditorHooks(PluginWindows::Placement placement, std::func
 
 juce::AudioPluginInstance* AppController::plugin(int index) const { return chain_.pluginAt(index); }
 
-std::vector<PluginChain::SlotInfo> AppController::slots() const { return chain_.slots(); }
+std::vector<PluginChain::SlotInfo> AppController::slots() const {
+    auto slots = chain_.slots();
+    for (size_t i = 0; i < slots.size(); ++i)
+        if (auto* voice = dynamic_cast<voice::VoiceProcessor*>(chain_.pluginAt(static_cast<int>(i))))
+            slots[i].summary = voice->chainSummary();
+    return slots;
+}
 std::vector<juce::String> AppController::startupWarnings() const { return startupWarnings_; }
 
 // ---- catalog ----------------------------------------------------------------------------------

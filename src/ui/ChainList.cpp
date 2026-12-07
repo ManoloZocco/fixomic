@@ -210,7 +210,7 @@ private:
 ChainList::ChainList() {
     setOpaque(false);
     setTitle("Catena dei plugin");
-    emptyText_.setText("Nessun plugin: aggiungine uno per trattare la voce.");
+    emptyText_.setText("Nessun plugin: aggiungi fixomic Voce per pulire e bilanciare la voce, o un tuo plugin.");
     addAndMakeVisible(emptyText_);
 
     addButton_.setButtonText("+ Aggiungi plugin");

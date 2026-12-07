@@ -39,6 +39,7 @@ public:
         bool bypassed;
         bool missing;
         int latencySamples;
+        juce::String summary;   // a one-line state shown on the row; the chain leaves it empty (AppController fills it)
         bool operator==(const SlotInfo&) const = default;
     };
 

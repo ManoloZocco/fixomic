@@ -44,7 +44,9 @@ namespace fixomic {
 // it with interruptedRestoreWarning() as its startup warning. Then the engine is configured, demand
 // monitoring started, an incremental plugin scan started in the background. A 200 ms timer drives
 // EngineController::tick(), PluginChain::collectGarbage() and the debounced config save, and
-// notifies when the AEC starts or stops processing (it changes latency()).
+// notifies when the AEC starts or stops processing (it changes latency()). The same timer tells
+// every fixomic Voce which microphone is configured (and its input volume), and asks the engine to
+// keep the microphone open while one of them learns ("Impara"), as if something read fixomic Mic.
 //
 // Config: config() is the single source of truth, also for the engine backend. It is saved 1 s
 // after the last change (settings, chain structure, bypass, plugin state, an editor closed; at most
@@ -111,6 +113,7 @@ public:
     // ---- plugin chain ------------------------------------------------------------------------
     // Instantiates and appends a plugin. Returns "" on success, else pluginLoadFailedText() of its
     // name, for the UI; why it failed (the plugin format's message) is written to juce::Logger.
+    // fixomic Voce goes first in the chain, any other plugin last.
     juce::String addPlugin(const juce::PluginDescription&);
     // "Impossibile caricare «Nectar 4 Gate»." ("… il plugin." without a name).
     static juce::String pluginLoadFailedText(const juce::String& pluginName);
@@ -127,6 +130,7 @@ public:
     // The live instance (nullptr for missing slots / out of range). Do not keep the pointer: the
     // plugin may be destroyed after the next chain edit.
     juce::AudioPluginInstance* plugin(int index) const;
+    // The chain's slots; fixomic Voce's carry its preset in `summary` ("Chiara in chiamata").
     std::vector<PluginChain::SlotInfo> slots() const;
     std::vector<juce::String> startupWarnings() const;   // chain slots that could not be restored
 
@@ -212,6 +216,12 @@ private:
     void rememberInputName();   // stores the configured microphone's name when it is not stored yet
     void restoreChain();        // the chain from config_, guarded by the restore marker
     void findInputVolume();     // volumeTarget_ for the configured microphone and channel
+    // Tells every fixomic Voce in the chain (bypassed ones too) the configured microphone and its input
+    // volume. Cheap when nothing changed: VoiceProcessor::setMicrophone is idempotent.
+    void updateVoiceMicrophones();
+    // The engine's demand: something reads fixomic Mic, or a fixomic Voce is learning (it needs the
+    // microphone open before anything else does).
+    void updateDemand();
 
     ConfigStore store_;
     bool onboardingFlagStored_ = false;   // declared before config_: set while config_ loads
@@ -224,6 +234,8 @@ private:
     ProcessingGraph graph_;
     mac::MacEngineBackend backend_;
     EngineController engine_;
+    bool appDemand_ = false;     // declared before demand_, whose callback stores it
+    bool learnDemand_ = false;   // some fixomic Voce is learning
     mac::DemandMonitor demand_;
     mac::WakeObserver wake_;
     mac::PropertyWatcher devicesWatcher_;

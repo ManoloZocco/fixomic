@@ -122,6 +122,22 @@ TEST_CASE("ChainList shows one row per slot, then the add button; an invitation 
     REQUIRE(recorder.adds == 1);
 }
 
+TEST_CASE("ChainList's invitation when empty points at fixomic Voce", "[ui][chainview][voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    ChainList list;
+    list.setSize(kListWidth, 10);
+    list.setSlots({});
+    const auto expected =
+        utf8("Nessun plugin: aggiungi fixomic Voce per pulire e bilanciare la voce, o un tuo plugin.");
+    bool found = false;
+    for (auto* child : list.getChildren())
+        if (auto* text = dynamic_cast<TextBlock*>(child); text != nullptr && text->isVisible()) {
+            REQUIRE(text->text() == expected);
+            found = true;
+        }
+    REQUIRE(found);
+}
+
 TEST_CASE("ChainList turns a drop into movePlugin(from, to)", "[ui][chainview]") {
     juce::ScopedJuceInitialiser_GUI gui;
     ChainList list;

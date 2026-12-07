@@ -136,10 +136,10 @@ void printPlatformStatus(AppController& app) {
 
 // Demo data for the chain section's snapshots: four plugins, one bypassed, one missing.
 std::vector<fixomic::PluginChain::SlotInfo> demoChain() {
-    return {{"Nectar 4 Gate", false, false, 48},
-            {"AUNBandEQ", true, false, 0},
-            {"De-esser", false, true, 0},
-            {"AUPeakLimiter", false, false, 0}};
+    return {{"Nectar 4 Gate", false, false, 48, {}},
+            {"AUNBandEQ", true, false, 0, {}},
+            {"De-esser", false, true, 0, {}},
+            {"AUPeakLimiter", false, false, 0, {}}};
 }
 
 // Demo catalog for the picker's snapshot: the effects macOS ships, and one third-party plugin.
