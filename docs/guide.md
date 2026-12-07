@@ -572,11 +572,11 @@ If it does not succeed, you get the reason in place of the result, with **Riprov
 - *Non arriva audio a fixomic Voce: controlla il microfono e che fixomic e fixomic Voce non siano
   in bypass.* (no audio reaches fixomic Voce: check the microphone and that neither fixomic nor
   fixomic Voce is bypassed). It appears if nothing arrives within 5 seconds: the microphone is
-  unplugged, or fixomic or the plugin is bypassed. When fixomic knows why the microphone does not
-  start, the message says so in the words of the panel's status line, for example *Non arriva audio a
-  fixomic Voce. Questo microfono non supporta 48 kHz.* (this microphone does not support 48 kHz) or
-  *Non arriva audio a fixomic Voce. Microfono non collegato — fixomic Mic è in silenzio.* (microphone
-  not connected).
+  unplugged, or fixomic or the plugin is bypassed. When fixomic knows why no audio arrives (a
+  problem with the microphone, or all of fixomic bypassed), the message says so in the words of the
+  panel's status line, for example *Non arriva audio a fixomic Voce. Questo microfono non supporta
+  48 kHz.* (this microphone does not support 48 kHz) or *Non arriva audio a fixomic Voce. Bypass —
+  audio non elaborato.* (bypass, audio not processed).
 - *Non ti ho sentito abbastanza: riprova più vicino al microfono.* (I did not hear you enough: try
   again closer to the microphone). There was too little speech in the reading.
 - *Il microfono è cambiato durante «Impara»: riprova.* (the microphone changed during «Impara»: try

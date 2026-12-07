@@ -562,10 +562,10 @@ Se non va a buon fine, al posto del risultato c'è il perché, con **Riprova** e
 
 - *Non arriva audio a fixomic Voce: controlla il microfono e che fixomic e fixomic Voce non siano in
   bypass.* Succede se in 5 secondi non arriva nulla: il microfono è scollegato, o fixomic o il plugin
-  sono in bypass. Se fixomic sa perché il microfono non parte, il messaggio lo dice con le parole
-  della riga di stato del pannello, per esempio *Non arriva audio a fixomic Voce. Questo microfono
-  non supporta 48 kHz.* oppure *Non arriva audio a fixomic Voce. Microfono non collegato — fixomic
-  Mic è in silenzio.*
+  sono in bypass. Se fixomic sa perché l'audio non arriva (un problema del microfono, o il bypass di
+  tutto fixomic), il messaggio lo dice con le parole della riga di stato del pannello, per esempio
+  *Non arriva audio a fixomic Voce. Questo microfono non supporta 48 kHz.* oppure *Non arriva audio a
+  fixomic Voce. Bypass — audio non elaborato.*
 - *Non ti ho sentito abbastanza: riprova più vicino al microfono.* Nella lettura c'era troppo poco
   parlato.
 - *Il microfono è cambiato durante «Impara»: riprova.* Hai scelto un altro microfono mentre ascoltava.
