@@ -148,6 +148,7 @@ add_library(fixomic_app_lib STATIC
     src/ui/Snapshot.cpp
     src/ui/Theme.cpp
     src/ui/TrayIcon.cpp
+    src/ui/VoiceEditor.cpp
 )
 target_link_libraries(fixomic_app_lib
     PUBLIC
@@ -278,6 +279,7 @@ add_executable(fixomic_tests
     tests/SetupModelTests.cpp
     tests/SetupViewTests.cpp
     tests/MainPanelTests.cpp
+    tests/VoiceEditorTests.cpp
     tests/support/AllocCounter.cpp
 )
 target_include_directories(fixomic_tests PRIVATE tests)

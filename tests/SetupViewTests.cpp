@@ -239,6 +239,35 @@ TEST_CASE("SettingsPanel buffer sizes with their duration", "[ui][setupview]") {
     REQUIRE(s.buffers == std::vector<int>{256});
 }
 
+TEST_CASE("a segmented control fitted to its text sizes each segment by its name, on one line while they fit",
+          "[ui][setupview]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    SegmentedControl control("Prova");
+    control.setOptions({"Uno", "Una scelta lunga", "Due", "Tre", "Quattro"}, 0);
+    control.setFitsText(true);
+    control.setSize(400, control.heightForWidth(400));
+    const auto textWidth = [&](int i) {
+        return juce::GlyphArrangement::getStringWidthInt(Theme::font(TextStyle::Caption), control.options()[i]);
+    };
+    // Five options on one line (equal segments would wrap the fifth), the long one wider.
+    CHECK(control.heightForWidth(400) == SegmentedControl::kSegmentHeight);
+    int left = 0;
+    for (int i = 0; i < 5; ++i) {
+        INFO(control.options()[i]);
+        CHECK(control.segment(i)->getWidth() >= textWidth(i) + 2 * SegmentedControl::kFittedTextPad);
+        CHECK(control.segment(i)->getX() >= left);
+        left = control.segment(i)->getRight();
+    }
+    CHECK(control.segment(1)->getWidth() > control.segment(0)->getWidth());
+    CHECK(control.segment(4)->getRight() <= control.getWidth());
+
+    // Too narrow for the names: equal segments, four per line, as without it.
+    const int narrow = 160;
+    control.setSize(narrow, control.heightForWidth(narrow));
+    CHECK(control.getHeight() == 2 * SegmentedControl::kSegmentHeight + SegmentedControl::kLineGap);
+    CHECK(control.segment(0)->getWidth() == control.segment(1)->getWidth());
+}
+
 TEST_CASE("SettingsPanel launch at login shows why it failed and the system state", "[ui][setupview]") {
     SettingsRig s;
     s.view.setData(settingsData("builtin", "x"));

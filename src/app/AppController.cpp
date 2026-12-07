@@ -4,6 +4,7 @@
 #include "platform/mac/DriverInstaller.h"
 #include "platform/mac/LoginItem.h"
 #include "ui/SetupModel.h"
+#include "ui/VoiceEditor.h"
 #include "voice/VoiceChain.h"
 
 #include <stdexcept>
@@ -57,6 +58,8 @@ AppController::AppController(Options options)
                             [this] { post([](AppController& c) { c.engine_.onDefaultOutputChanged(); }); }),
       serviceWatcher_(kAudioObjectSystemObject, systemProperty(kAudioHardwarePropertyServiceRestarted),
                       [this] { post([](AppController& c) { c.handleServiceRestart(); }); }) {
+    // fixomic Voce's editor is the app's (the UI is not part of fixomic_core).
+    voice::VoiceProcessor::setEditorFactory(&ui::createVoiceEditor);
     // Prepare before restoring, so the factory and the plugins see the real rate and block size.
     // The AEC is prepared too, for the latency estimate while the IO is closed (the backend
     // prepares both again on its first open).
@@ -116,6 +119,7 @@ AppController::~AppController() {
     demand_.stop();
     saveNow();             // while every plugin is alive
     windows_.closeAll();   // editors before plugins
+    voice::VoiceProcessor::setEditorFactory(nullptr);
     // Members then go in reverse order: watchers, wake, demand, engine and backend (IO closed),
     // graph, windows, chain (plugins destroyed), AEC, catalog (scan stopped), config.
     engine_.onStateChanged = nullptr;

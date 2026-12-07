@@ -72,6 +72,19 @@ TextStyle buttonTextStyle(const juce::Component& c) {
     return styleOf(c) == Theme::kFlatStyle ? TextStyle::Body : TextStyle::Caption;
 }
 
+constexpr float kTooltipMaxWidth = 280.0f;
+constexpr int kTooltipPadX = 8, kTooltipPadY = 5;
+
+juce::TextLayout tooltipLayout(const juce::String& text, juce::Colour colour) {
+    juce::AttributedString string;
+    string.setJustification(juce::Justification::centredLeft);
+    string.setWordWrap(juce::AttributedString::byWord);
+    string.append(text, Theme::font(TextStyle::Caption), colour);
+    juce::TextLayout layout;
+    layout.createLayoutWithBalancedLineLengths(string, kTooltipMaxWidth);
+    return layout;
+}
+
 } // namespace
 
 juce::Colour Palette::ink(StatusKind kind) const {
@@ -177,6 +190,9 @@ void Theme::apply() {
     setColour(juce::CaretComponent::caretColourId, p.text);
     setColour(juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
     setColour(juce::ListBox::outlineColourId, juce::Colours::transparentBlack);
+    setColour(juce::TooltipWindow::backgroundColourId, p.control);
+    setColour(juce::TooltipWindow::textColourId, p.text);
+    setColour(juce::TooltipWindow::outlineColourId, p.controlBorder);
 }
 
 // A switch (macOS style), right-aligned in the button; the button text is its accessible name.
@@ -221,7 +237,16 @@ void Theme::drawLinearSlider(juce::Graphics& g, int x, int y, int width, int hei
     g.setColour(p.track.withMultipliedAlpha(alpha));
     g.fillRoundedRectangle(track, trackHeight / 2.0f);
     g.setColour(p.accent.withMultipliedAlpha(alpha));
-    g.fillRoundedRectangle(track.withRight(juce::jmax(track.getX() + trackHeight, sliderPos)), trackHeight / 2.0f);
+    if (const auto* origin = slider.getProperties().getVarPointer(kFillFromProperty)) {
+        // From the origin (0 dB on a gain) to the knob, on either side.
+        const float from = juce::jlimit(track.getX(), track.getRight(),
+                                        static_cast<float>(slider.getPositionOfValue(static_cast<double>(*origin))));
+        const float left = juce::jmin(from, sliderPos), right = juce::jmax(from, sliderPos);
+        if (right - left >= 0.5f)
+            g.fillRoundedRectangle(juce::Rectangle<float>(left, track.getY(), right - left, trackHeight), trackHeight / 2.0f);
+    } else {
+        g.fillRoundedRectangle(track.withRight(juce::jmax(track.getX() + trackHeight, sliderPos)), trackHeight / 2.0f);
+    }
 
     const float diameter = 2.0f * static_cast<float>(kSliderThumbRadius);
     const auto knob = juce::Rectangle<float>(diameter, diameter).withCentre({sliderPos, centreY});
@@ -238,6 +263,26 @@ void Theme::drawLinearSlider(juce::Graphics& g, int x, int y, int width, int hei
 }
 
 int Theme::getSliderThumbRadius(juce::Slider&) { return kSliderThumbRadius; }
+
+juce::Rectangle<int> Theme::getTooltipBounds(const juce::String& tipText, juce::Point<int> screenPos,
+                                             juce::Rectangle<int> parentArea) {
+    const auto layout = tooltipLayout(tipText, juce::Colours::black);
+    const int w = static_cast<int>(std::ceil(layout.getWidth())) + 2 * kTooltipPadX;
+    const int h = static_cast<int>(std::ceil(layout.getHeight())) + 2 * kTooltipPadY;
+    // As JUCE places them: beside the pointer, towards the middle of the area.
+    return juce::Rectangle<int>(screenPos.x > parentArea.getCentreX() ? screenPos.x - (w + 12) : screenPos.x + 24,
+                                screenPos.y > parentArea.getCentreY() ? screenPos.y - (h + 6) : screenPos.y + 6, w, h)
+        .constrainedWithin(parentArea);
+}
+
+void Theme::drawTooltip(juce::Graphics& g, const juce::String& text, int width, int height) {
+    const auto bounds = juce::Rectangle<float>(static_cast<float>(width), static_cast<float>(height));
+    g.fillAll(findColour(juce::TooltipWindow::backgroundColourId));   // the window is opaque: no rounded corners
+    g.setColour(findColour(juce::TooltipWindow::outlineColourId));
+    g.drawRect(bounds, 1.0f);
+    tooltipLayout(text, findColour(juce::TooltipWindow::textColourId))
+        .draw(g, bounds.reduced(static_cast<float>(kTooltipPadX), static_cast<float>(kTooltipPadY)));
+}
 
 void Theme::drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour&, bool highlighted,
                                  bool down) {

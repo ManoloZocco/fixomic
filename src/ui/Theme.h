@@ -52,8 +52,11 @@ enum class TextStyle {
 // TextButton styles: property "fixomic.style" = "flat" (borderless, body text: footer, links),
 // "flat-caption" (borderless, caption text: beside a push button) or default (push).
 // TextEditor (the plugin picker's search field): the push button's fill, edge and radius; focus ring
-// in the accent. Horizontal Slider (the microphone volume): a 4 pt track, filled in the accent up to a
-// white 16 pt knob with the switch knob's shadow, as macOS draws its own sliders.
+// in the accent. Horizontal Slider (the microphone volume, fixomic Voce's controls): a 4 pt track,
+// filled in the accent up to a white 16 pt knob with the switch knob's shadow, as macOS draws its own
+// sliders; with the property kFillFromProperty (a value, e.g. 0 dB on a -12..+12 dB gain) the fill
+// runs from that value to the knob instead of from the left end. Tooltips: caption text in ink on the
+// push button's fill and edge.
 class Theme : public juce::LookAndFeel_V4, private juce::DarkModeSettingListener {
 public:
     explicit Theme(Appearance = Appearance::System);
@@ -74,6 +77,8 @@ public:
     static constexpr const char* kStyleProperty = "fixomic.style";
     static constexpr const char* kFlatStyle = "flat";
     static constexpr const char* kFlatCaptionStyle = "flat-caption";
+    // Slider property: the value its fill starts from (see the class comment).
+    static constexpr const char* kFillFromProperty = "fixomic.fillFrom";
     // A flat button's text starts this far inside it: place the button this far outside the content
     // edge and its text lines up with it.
     static constexpr int kFlatTextInset = 8;
@@ -95,6 +100,9 @@ public:
                           float maxSliderPos, juce::Slider::SliderStyle, juce::Slider&) override;
     int getSliderThumbRadius(juce::Slider&) override;
     static constexpr int kSliderThumbRadius = 8;
+    juce::Rectangle<int> getTooltipBounds(const juce::String& tipText, juce::Point<int> screenPos,
+                                          juce::Rectangle<int> parentArea) override;
+    void drawTooltip(juce::Graphics&, const juce::String& text, int width, int height) override;
 
 private:
     void darkModeSettingChanged() override;

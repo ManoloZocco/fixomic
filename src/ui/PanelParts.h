@@ -122,17 +122,22 @@ private:
 
 // Exclusive choices side by side (the buffer size, the input channel): equal segments on a track,
 // at most kPerLine per line (more wrap onto the next), the chosen one raised in the push button's
-// fill and edge, caption text. Segments are radio buttons for accessibility. A click is reported
-// through onChoose once the click handler has returned. Message thread only.
+// fill and edge, caption text. With setFitsText (fixomic Voce's presets, whose names differ in
+// length) the segments are as wide as their text plus an equal share of the spare width, on one
+// line, as macOS sizes its own; equal ones again when they do not fit. Segments are radio buttons
+// for accessibility. A click is reported through onChoose once the click handler has returned.
+// Message thread only.
 class SegmentedControl : public juce::Component {
 public:
     static constexpr int kSegmentHeight = 24;
     static constexpr int kLineGap = 4;
     static constexpr int kPerLine = 4;
+    static constexpr int kFittedTextPad = 6;   // at least, each side of a fitted segment's text
 
     explicit SegmentedControl(const juce::String& accessibleTitle);
     ~SegmentedControl() override;
 
+    void setFitsText(bool);
     void setOptions(const juce::StringArray& options, int selected);
     const juce::StringArray& options() const;
     int selected() const;
@@ -147,11 +152,13 @@ public:
 private:
     class Segment;
     void chooseSoon(int index);
-    int lines() const;
+    int lines(int width) const;
+    std::vector<int> fittedWidths(int width) const;   // empty: not fitted (off, or they do not fit)
     juce::Rectangle<int> segmentBounds(int index) const;
 
     juce::StringArray options_;
     int selected_ = -1;
+    bool fitsText_ = false;
     std::vector<std::unique_ptr<Segment>> segments_;
 };
 

@@ -388,10 +388,38 @@ void SegmentedControl::setOptions(const juce::StringArray& options, int selected
 const juce::StringArray& SegmentedControl::options() const { return options_; }
 int SegmentedControl::selected() const { return selected_; }
 
-int SegmentedControl::lines() const { return (options_.size() + kPerLine - 1) / kPerLine; }
+void SegmentedControl::setFitsText(bool fits) {
+    if (fits == fitsText_) return;
+    fitsText_ = fits;
+    if (getWidth() > 0) setSize(getWidth(), heightForWidth(getWidth()));
+    resized();
+    repaint();
+}
 
-int SegmentedControl::heightForWidth(int) const {
-    const int n = lines();
+std::vector<int> SegmentedControl::fittedWidths(int width) const {
+    if (!fitsText_ || options_.isEmpty()) return {};
+    const int inner = width - 4;   // 2 pt of track around the segments
+    std::vector<int> widths;
+    int total = 0;
+    for (const auto& option : options_) {
+        widths.push_back(juce::GlyphArrangement::getStringWidthInt(Theme::font(TextStyle::Caption), option) +
+                         2 * kFittedTextPad);
+        total += widths.back();
+    }
+    if (total > inner) return {};
+    const int n = static_cast<int>(widths.size());
+    const int spare = inner - total;
+    for (int i = 0; i < n; ++i) widths[static_cast<size_t>(i)] += spare / n + (i < spare % n ? 1 : 0);
+    return widths;
+}
+
+int SegmentedControl::lines(int width) const {
+    if (!fittedWidths(width).empty()) return 1;
+    return (options_.size() + kPerLine - 1) / kPerLine;
+}
+
+int SegmentedControl::heightForWidth(int width) const {
+    const int n = lines(width);
     return n == 0 ? 0 : n * kSegmentHeight + (n - 1) * kLineGap;
 }
 
@@ -401,6 +429,11 @@ juce::Button* SegmentedControl::segment(int index) const {
 }
 
 juce::Rectangle<int> SegmentedControl::segmentBounds(int index) const {
+    if (const auto widths = fittedWidths(getWidth()); !widths.empty()) {
+        int left = 2;
+        for (int i = 0; i < index; ++i) left += widths[static_cast<size_t>(i)];
+        return {left, 2, widths[static_cast<size_t>(index)], kSegmentHeight - 4};
+    }
     const int perLine = std::min(kPerLine, std::max(1, options_.size()));
     const int line = index / perLine, column = index % perLine;
     const int inner = getWidth() - 4;   // 2 pt of track around the segments
@@ -417,7 +450,7 @@ void SegmentedControl::paint(juce::Graphics& g) {
     // The track: one per line, the hover step of the ramp.
     const auto& p = Theme::palette(*this);
     g.setColour(p.hover);
-    for (int line = 0; line < lines(); ++line)
+    for (int line = 0; line < lines(getWidth()); ++line)
         g.fillRoundedRectangle(juce::Rectangle<float>(0.0f, static_cast<float>(line * (kSegmentHeight + kLineGap)),
                                                       static_cast<float>(getWidth()), static_cast<float>(kSegmentHeight)),
                                6.0f);
