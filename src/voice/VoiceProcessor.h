@@ -3,11 +3,15 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <atomic>
+#include <functional>
+#include <memory>
 #include <optional>
+#include <thread>
 #include <vector>
 
 #include "voice/Dynamics.h"
 #include "voice/Tone.h"
+#include "voice/VoiceAnalysis.h"
 #include "voice/VoiceSettings.h"
 
 namespace fixomic::voice {
@@ -17,6 +21,19 @@ struct MicKey {
     juce::String uid;
     int channel = 0;
     bool operator==(const MicKey&) const = default;
+};
+
+// "Impara": how long each part lasts, and how long Learn waits for audio before giving up.
+inline constexpr double kLearnSilenceSeconds = 3.0, kLearnSpeechSeconds = 10.0, kLearnAudioTimeoutSeconds = 5.0;
+
+enum class LearnPhase { idle, waitingForAudio, silence, speech, analyzing, done, failed };
+
+struct LearnStatus {
+    LearnPhase phase = LearnPhase::idle;
+    float progress = 0.0f;           // 0..1 within the current phase (1 once done)
+    float levelDb = -200.0f;         // input level of the latest block while capturing, dBFS RMS
+    juce::String message;            // why it failed, in Italian, for the user
+    std::vector<juce::String> notes; // what it found, once done
 };
 
 // "fixomic Voce": gate, equalizer, compressor, de-esser and peak limiter in one mono plugin the
@@ -32,6 +49,14 @@ struct MicKey {
 //    safe (it locks and may allocate): a host that changed parameters from inside its audio
 //    callback would lock there. fixomic's writers are the editor and state loads.
 //  - The reference returned by parameters() lives as long as the processor.
+//  - "Impara" (Learn) is the message thread's too. processBlock() copies its input into a buffer
+//    that startLearn() allocates and publishes through an atomic pointer; the audio thread announces
+//    the buffer it is writing with a hazard pointer (as PluginChain does with its snapshots), and the
+//    buffer is freed only once that hazard no longer points to it. A juce::TimedCallback (50 ms,
+//    only while learning) moves the phases on, gives up after kLearnAudioTimeoutSeconds without new
+//    audio and, once the buffer is full, runs analyzeLearn() on a std::thread; the result is applied
+//    on the message thread. The destructor joins that thread (the analysis is bounded: ~0.1 s of
+//    CPU for 13 s of audio).
 //
 // Latency: the gate's look-ahead (2 ms) plus the limiter's (1 ms), whether the modules are on or off.
 class VoiceProcessor final : public juce::AudioPluginInstance, private juce::AudioProcessorValueTreeState::Listener {
@@ -70,6 +95,33 @@ public:
     juce::String chainSummary() const;
 
     juce::AudioProcessorValueTreeState& parameters() { return parameters_; }
+
+    // ---- "Impara" (message thread) -----------------------------------------------------------
+
+    // Starts listening: kLearnSilenceSeconds of room noise, then kLearnSpeechSeconds of reading,
+    // taken from this plugin's input before any processing. Starts over if a Learn is already
+    // running, and forgets the undo of an earlier one. The result is stored for the microphone in use now (if none was named yet, for the
+    // unnamed MicKey{}) with the input volume last given to setMicrophone(); it replaces that
+    // microphone's measures, clears the user's offsets and recomputes the parameters. A
+    // setMicrophone() with another key before the result is applied fails it; changing preset
+    // meanwhile is fine. Loading a state (setStateInformation) ends it.
+    void startLearn();
+    // Stops a Learn in progress (nothing is stored), or dismisses a finished one's result (the
+    // measures stay, undoLearn() is no longer possible). Back to idle either way.
+    void cancelLearn();
+    // After a successful Learn: puts back the preset, offsets and measures it replaced. Back to idle.
+    void undoLearn();
+    LearnStatus learnStatus() const;
+    // From waitingForAudio to analyzing: the engine must keep the microphone open.
+    bool isLearning() const;
+
+    // Tests: the clock the timeouts use (seconds, monotonic); the timer's work done on demand (with
+    // waitForAnalysis, a running analysis is waited for and applied in the same call); shorter
+    // parts for the next startLearn() (a small buffer is freed fast enough under AddressSanitizer
+    // for a write after the free to be caught).
+    void setClockForTesting(std::function<double()> nowSeconds);
+    void pumpLearnForTesting(bool waitForAnalysis = true);
+    void setLearnSecondsForTesting(double silenceSeconds, double speechSeconds);
 
     // ---- meters (any thread) -----------------------------------------------------------------
 
@@ -115,12 +167,43 @@ private:
         Measures measures;
     };
 
+    // Input captured for Learn. Only the audio thread writes samples and `written`, until the
+    // buffer is full or withdrawn.
+    struct Capture {
+        explicit Capture(int count) : samples(static_cast<size_t>(count), 0.0f) {}
+        std::vector<float> samples;
+        std::atomic<int> written{0};
+    };
+    // An analysis running on its own thread; `outcome` is read after join().
+    struct Analysis {
+        std::unique_ptr<Capture> capture;
+        int silenceSamples = 0;
+        double sampleRate = 48000.0;
+        LearnOutcome outcome;
+        std::atomic<bool> finished{false};
+        std::thread thread;
+    };
+    // What a successful Learn replaced.
+    struct Undo {
+        PresetId preset;
+        Overrides overrides;
+        std::vector<MicMeasures> measures;
+    };
+
     static BusesProperties monoBuses();
     void parameterChanged(const juce::String& parameterId, float newValue) override;
     void prepareModules(double sampleRate);
     // Recomputes the settings from the preset, measures and volume, and writes the parameters.
     void recompute();
     const Measures* measuresFor(const MicKey&) const; // stateLock_ held
+
+    void captureInput(const float* input, int n) noexcept; // audio thread
+    std::unique_ptr<Capture> withdrawCapture();           // the audio thread no longer sees it
+    void stopAnalysis();                                  // joins, discards the outcome
+    void stopLearn(LearnPhase phase, const juce::String& message);
+    void updateLearn(bool waitForAnalysis);
+    void startAnalysis();
+    void applyLearn(const LearnOutcome& outcome);
 
     // Parameters: one per paramSpecs() entry, in that order.
     juce::AudioProcessorValueTreeState parameters_;
@@ -137,6 +220,7 @@ private:
     std::optional<MicKey> currentKey_;
     juce::String currentName_;
     std::optional<float> currentVolumeDb_;
+    std::optional<float> receivedVolumeDb_; // the last volume setMicrophone() was given
     std::atomic<bool> applying_{false}; // recompute() is writing the parameters: no offsets then
 
     // Audio thread.
@@ -147,6 +231,27 @@ private:
     PeakLimiter lim_;
     std::atomic<float> inputDb_{-200.0f};
     std::atomic<float> outputDb_{-200.0f};
+    std::atomic<double> sampleRate_{48000.0};
+
+    // "Impara". The audio thread sees only the atomics; everything else is the message thread's.
+    std::atomic<Capture*> capture_{nullptr};      // published by startLearn()
+    std::atomic<Capture*> captureInUse_{nullptr}; // hazard pointer set by processBlock()
+    std::atomic<float> learnLevelDb_{-200.0f};
+    std::unique_ptr<Capture> captureOwner_;       // owns what capture_ points to
+    std::unique_ptr<Analysis> analysis_;
+    std::optional<Undo> undo_;
+    LearnStatus learn_;
+    MicKey learnKey_;
+    juce::String learnName_;
+    std::optional<float> learnVolumeDb_;
+    double learnSilenceSeconds_ = kLearnSilenceSeconds;
+    double learnSpeechSeconds_ = kLearnSpeechSeconds;
+    double learnSampleRate_ = 48000.0;
+    int learnSilenceSamples_ = 0;
+    int learnLastWritten_ = 0;
+    double learnLastProgress_ = 0.0; // clock time of the last new audio (or of the start)
+    std::function<double()> clock_;
+    juce::TimedCallback learnTimer_{[this] { updateLearn(false); }};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VoiceProcessor)
 };

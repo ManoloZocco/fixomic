@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <system_error>
 
 namespace fixomic::voice {
 
@@ -12,6 +13,20 @@ constexpr double kDefaultSampleRate = 48000.0;
 constexpr int kStateVersion = 1;
 constexpr float kVolumeChangeDb = 0.5f; // a smaller input volume change does not recompute
 constexpr double kMaxTimeMs = 9.0e18;    // a saved time beyond this does not fit juce::Time's int64
+constexpr int kLearnTimerMs = 50;
+
+juce::String noAudioMessage() {
+    return juce::String::fromUTF8(
+        "Non arriva audio a fixomic Voce: controlla il microfono e che fixomic e fixomic Voce non siano in bypass.");
+}
+
+juce::String micChangedMessage() {
+    return juce::String::fromUTF8("Il microfono è cambiato durante «Impara»: riprova.");
+}
+
+double steadyClockSeconds() {
+    return juce::Time::getMillisecondCounterHiRes() * 0.001;
+}
 
 int gateLookaheadFor(double sampleRate) {
     return static_cast<int>(std::lround(0.002 * sampleRate));
@@ -159,7 +174,8 @@ VoiceProcessor::BusesProperties VoiceProcessor::monoBuses() {
 
 VoiceProcessor::VoiceProcessor()
     : juce::AudioPluginInstance(monoBuses()),
-      parameters_(*this, nullptr, "FixomicVoce", makeLayout()) {
+      parameters_(*this, nullptr, "FixomicVoce", makeLayout()),
+      clock_(steadyClockSeconds) {
     for (const auto& spec : paramSpecs()) {
         ids_.emplace_back(spec.id);
         parameterObjects_.push_back(parameters_.getParameter(spec.id));
@@ -174,6 +190,11 @@ VoiceProcessor::VoiceProcessor()
 }
 
 VoiceProcessor::~VoiceProcessor() {
+    // The host no longer calls processBlock(): the capture buffer is free to go. The analysis is
+    // bounded, so joining it is a short wait at worst.
+    learnTimer_.stopTimer();
+    withdrawCapture().reset();
+    stopAnalysis();
     for (const auto& id : ids_) parameters_.removeParameterListener(id, this);
 }
 
@@ -185,6 +206,7 @@ void VoiceProcessor::prepareModules(double sampleRate) {
     comp_.prepare(sampleRate);
     ess_.prepare(sampleRate);
     lim_.prepare(sampleRate, limiterLookahead);
+    sampleRate_.store(sampleRate);
     setLatencySamples(gateLookahead + limiterLookahead);
 }
 
@@ -225,6 +247,7 @@ void VoiceProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 
     float* io = buffer.getWritePointer(0);
     inputDb_.store(gainToDb(peakOf(io, n)), std::memory_order_relaxed);
+    if (capture_.load(std::memory_order_relaxed) != nullptr) captureInput(io, n);
 
     gate_.process(io, n);
     eq_.process(io, n);
@@ -300,10 +323,14 @@ juce::String VoiceProcessor::currentMicName() const {
 void VoiceProcessor::setMicrophone(const MicKey& key, const juce::String& name, std::optional<float> volumeDb) {
     if (volumeDb.has_value() && !std::isfinite(*volumeDb)) volumeDb.reset();
 
+    // What Learn has heard so far came from another microphone: its measures would be wrong here.
+    if (isLearning() && !(key == learnKey_)) stopLearn(LearnPhase::failed, micChangedMessage());
+
     bool changed = false;
     {
         const juce::ScopedLock lock(stateLock_);
         currentName_ = name;
+        receivedVolumeDb_ = volumeDb;
         const bool keyChanged = !currentKey_.has_value() || !(*currentKey_ == key);
         const bool volumeChanged =
             volumeDb.has_value() != currentVolumeDb_.has_value() ||
@@ -434,12 +461,239 @@ void VoiceProcessor::setStateInformation(const void* data, int sizeInBytes) {
         // Never throw out of a state load: whatever was read so far is kept.
     }
 
+    // A Learn would apply to the state it started from, and its undo would bring that state back:
+    // a new state ends it, and forgets the result of a finished one.
+    stopLearn(LearnPhase::idle, {});
+    undo_.reset();
     {
         const juce::ScopedLock lock(stateLock_);
         preset_ = preset;
         overrides_ = std::move(overrides);
         measures_ = std::move(measures);
     }
+    recompute();
+}
+
+} // namespace fixomic::voice
+
+// ---- "Impara" ------------------------------------------------------------------------------------
+
+namespace fixomic::voice {
+
+void VoiceProcessor::captureInput(const float* input, int n) noexcept {
+    // Announce the buffer before writing to it, and check it is still the published one (see
+    // PluginChain::acquire()): withdrawCapture() frees a buffer only once no hazard points to it.
+    Capture* capture;
+    do {
+        capture = capture_.load();
+        captureInUse_.store(capture);
+    } while (capture_.load() != capture);
+
+    if (capture != nullptr) {
+        const int written = capture->written.load(std::memory_order_relaxed);
+        const int count = std::min(n, static_cast<int>(capture->samples.size()) - written);
+        float* destination = capture->samples.data() + written;
+        double sum = 0.0;
+        for (int i = 0; i < n; ++i) {
+            const float x = std::isfinite(input[i]) ? input[i] : 0.0f;
+            sum += static_cast<double>(x) * x;
+            if (i < count) destination[i] = x;
+        }
+        if (count > 0) capture->written.store(written + count, std::memory_order_release);
+        const double meanSquare = sum / n;
+        learnLevelDb_.store(meanSquare > 1e-20 ? static_cast<float>(10.0 * std::log10(meanSquare)) : -200.0f,
+                            std::memory_order_relaxed);
+    }
+    captureInUse_.store(nullptr);
+}
+
+std::unique_ptr<VoiceProcessor::Capture> VoiceProcessor::withdrawCapture() {
+    if (captureOwner_ == nullptr) return nullptr;
+    capture_.store(nullptr);
+    // A block that took the buffer before it was withdrawn finishes its copy first (microseconds).
+    while (captureInUse_.load() == captureOwner_.get()) std::this_thread::yield();
+    return std::move(captureOwner_);
+}
+
+void VoiceProcessor::stopAnalysis() {
+    if (analysis_ == nullptr) return;
+    if (analysis_->thread.joinable()) analysis_->thread.join();
+    analysis_.reset();
+}
+
+void VoiceProcessor::stopLearn(LearnPhase phase, const juce::String& message) {
+    learnTimer_.stopTimer();
+    withdrawCapture().reset();
+    stopAnalysis();
+    learn_ = LearnStatus{};
+    learn_.phase = phase;
+    learn_.message = message;
+}
+
+void VoiceProcessor::startLearn() {
+    stopLearn(LearnPhase::idle, {});
+    undo_.reset();
+
+    {
+        const juce::ScopedLock lock(stateLock_);
+        learnKey_ = currentKey_.value_or(MicKey{}); // no microphone named yet: the unnamed one
+        learnName_ = currentName_;
+        learnVolumeDb_ = receivedVolumeDb_;
+    }
+    learnSampleRate_ = sampleRate_.load();
+    learnSilenceSamples_ = std::max(1, static_cast<int>(std::lround(learnSilenceSeconds_ * learnSampleRate_)));
+    const int total = learnSilenceSamples_ + std::max(1, static_cast<int>(std::lround(learnSpeechSeconds_ * learnSampleRate_)));
+
+    captureOwner_ = std::make_unique<Capture>(total);
+    learnLevelDb_.store(-200.0f, std::memory_order_relaxed);
+    learnLastWritten_ = 0;
+    learnLastProgress_ = clock_();
+    learn_ = LearnStatus{};
+    learn_.phase = LearnPhase::waitingForAudio;
+    capture_.store(captureOwner_.get());
+    learnTimer_.startTimer(kLearnTimerMs);
+}
+
+void VoiceProcessor::cancelLearn() {
+    if (learn_.phase == LearnPhase::done) undo_.reset(); // the result is accepted
+    stopLearn(LearnPhase::idle, {});
+}
+
+void VoiceProcessor::undoLearn() {
+    if (!undo_.has_value()) return;
+    {
+        const juce::ScopedLock lock(stateLock_);
+        preset_ = undo_->preset;
+        overrides_ = std::move(undo_->overrides);
+        measures_ = std::move(undo_->measures);
+    }
+    undo_.reset();
+    stopLearn(LearnPhase::idle, {});
+    recompute();
+}
+
+LearnStatus VoiceProcessor::learnStatus() const {
+    LearnStatus status = learn_;
+    const bool capturing = status.phase == LearnPhase::waitingForAudio || status.phase == LearnPhase::silence ||
+                           status.phase == LearnPhase::speech;
+    status.levelDb = capturing ? learnLevelDb_.load(std::memory_order_relaxed) : -200.0f;
+    return status;
+}
+
+bool VoiceProcessor::isLearning() const {
+    switch (learn_.phase) {
+        case LearnPhase::waitingForAudio:
+        case LearnPhase::silence:
+        case LearnPhase::speech:
+        case LearnPhase::analyzing: return true;
+        case LearnPhase::idle:
+        case LearnPhase::done:
+        case LearnPhase::failed: return false;
+    }
+    return false;
+}
+
+void VoiceProcessor::setClockForTesting(std::function<double()> nowSeconds) {
+    clock_ = nowSeconds ? std::move(nowSeconds) : std::function<double()>(steadyClockSeconds);
+}
+
+void VoiceProcessor::pumpLearnForTesting(bool waitForAnalysis) {
+    updateLearn(waitForAnalysis);
+}
+
+void VoiceProcessor::setLearnSecondsForTesting(double silenceSeconds, double speechSeconds) {
+    learnSilenceSeconds_ = silenceSeconds;
+    learnSpeechSeconds_ = speechSeconds;
+}
+
+void VoiceProcessor::updateLearn(bool waitForAnalysis) {
+    if (captureOwner_ != nullptr) {
+        const double now = clock_();
+        const int written = captureOwner_->written.load(std::memory_order_acquire);
+        if (written != learnLastWritten_) {
+            learnLastWritten_ = written;
+            learnLastProgress_ = now;
+        } else if (now - learnLastProgress_ >= kLearnAudioTimeoutSeconds) {
+            // No audio since the start, or the audio stopped (bypass, engine stopped, device gone).
+            stopLearn(LearnPhase::failed, noAudioMessage());
+            return;
+        }
+
+        const int total = static_cast<int>(captureOwner_->samples.size());
+        const int speechSamples = total - learnSilenceSamples_;
+        if (written >= total) {
+            startAnalysis();
+        } else if (written == 0) {
+            learn_.phase = LearnPhase::waitingForAudio;
+            learn_.progress = 0.0f;
+        } else if (written < learnSilenceSamples_) {
+            learn_.phase = LearnPhase::silence;
+            learn_.progress = static_cast<float>(written) / static_cast<float>(learnSilenceSamples_);
+        } else {
+            learn_.phase = LearnPhase::speech;
+            learn_.progress = static_cast<float>(written - learnSilenceSamples_) / static_cast<float>(speechSamples);
+        }
+    }
+
+    if (analysis_ != nullptr && (waitForAnalysis || analysis_->finished.load(std::memory_order_acquire))) {
+        if (analysis_->thread.joinable()) analysis_->thread.join();
+        const LearnOutcome outcome = std::move(analysis_->outcome);
+        analysis_.reset();
+        if (outcome.ok) {
+            applyLearn(outcome);
+        } else {
+            stopLearn(LearnPhase::failed, outcome.failure);
+        }
+    }
+}
+
+void VoiceProcessor::startAnalysis() {
+    auto job = std::make_unique<Analysis>();
+    job->capture = withdrawCapture();
+    job->silenceSamples = learnSilenceSamples_;
+    job->sampleRate = learnSampleRate_;
+    learn_.phase = LearnPhase::analyzing;
+    learn_.progress = 0.0f;
+
+    Analysis* const raw = job.get();
+    const auto run = [raw] {
+        const auto& samples = raw->capture->samples;
+        raw->outcome = analyzeLearn(samples.data(), raw->silenceSamples, samples.data() + raw->silenceSamples,
+                                    static_cast<int>(samples.size()) - raw->silenceSamples, raw->sampleRate);
+        raw->finished.store(true, std::memory_order_release);
+    };
+    try {
+        job->thread = std::thread(run);
+    } catch (const std::system_error&) {
+        run(); // no thread to be had: analyse here (about 0.1 s)
+    }
+    analysis_ = std::move(job);
+}
+
+void VoiceProcessor::applyLearn(const LearnOutcome& outcome) {
+    Measures measures = outcome.measures;
+    measures.inputVolumeDb = learnVolumeDb_;
+    measures.when = juce::Time::getCurrentTime();
+    {
+        const juce::ScopedLock lock(stateLock_);
+        undo_ = Undo{preset_, overrides_, measures_};
+        const auto same = std::find_if(measures_.begin(), measures_.end(),
+                                       [this](const MicMeasures& m) { return m.key == learnKey_; });
+        if (same != measures_.end()) {
+            same->name = learnName_;
+            same->measures = measures;
+        } else {
+            measures_.push_back(MicMeasures{learnKey_, learnName_, measures});
+        }
+        overrides_.clear();
+        if (!currentKey_.has_value()) currentKey_ = learnKey_;
+        currentVolumeDb_ = receivedVolumeDb_; // recompute for exactly the volume in use now
+    }
+    learnTimer_.stopTimer();
+    learn_ = LearnStatus{};
+    learn_.phase = LearnPhase::done;
+    learn_.progress = 1.0f;
+    learn_.notes = outcome.notes;
     recompute();
 }
 

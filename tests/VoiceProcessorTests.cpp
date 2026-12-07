@@ -3,6 +3,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -11,6 +13,7 @@
 
 #include "dsp/PluginChain.h"
 #include "support/AllocCounter.h"
+#include "support/VoiceSignals.h"
 #include "voice/VoiceProcessor.h"
 
 using Catch::Approx;
@@ -229,6 +232,9 @@ TEST_CASE("VoiceProcessor does not allocate while processing", "[voice]") {
     };
 
     for (int round = 0; round < 4; ++round) {
+        // from the third round on, a Learn is capturing the input
+        if (round == 2) p->startLearn();
+        if (round >= 2) REQUIRE(p->isLearning());
         for (const int n : {64, 128, 256, 1, 1, 64}) run(n);
         // between the rounds: a preset change, then a parameter that moves (outside the count)
         p->setPreset(round % 2 == 0 ? PresetId::warmFull : PresetId::noisyRoom);
@@ -676,4 +682,417 @@ TEST_CASE("The processor follows a parameter the user moves", "[voice]") {
     float peak = 0.0f;
     for (int i = 3 * kBlock; i < 4 * kBlock; ++i) peak = std::max(peak, std::abs(buffer.getSample(0, i)));
     CHECK(peak == Approx(0.05f * dbToGain(12.0f)).epsilon(0.05)); // +12 dB
+}
+
+// ---- "Impara" -------------------------------------------------------------------------------------
+
+namespace {
+
+const juce::String kNoAudio = juce::String::fromUTF8(
+    "Non arriva audio a fixomic Voce: controlla il microfono e che fixomic e fixomic Voce non siano in bypass.");
+const juce::String kMicChanged = juce::String::fromUTF8("Il microfono è cambiato durante «Impara»: riprova.");
+
+// What Learn hears: 3 s of room noise, 10 s of reading, then half a second more of noise.
+std::vector<float> learnInput(double fs = 48000.0) {
+    const auto samplesFor = [fs](double seconds) { return static_cast<int>(std::lround(seconds * fs)); };
+    auto input = fixomic::test::pinkNoise(samplesFor(3.0), -60.0f, 11, fs);
+    fixomic::test::Reading options;
+    options.sampleRate = fs;
+    const auto speech = fixomic::test::reading(samplesFor(10.0), options);
+    const auto tail = fixomic::test::pinkNoise(samplesFor(0.5), -60.0f, 12, fs);
+    input.insert(input.end(), speech.begin(), speech.end());
+    input.insert(input.end(), tail.begin(), tail.end());
+    return input;
+}
+
+// Plays input[from, to) through the processor in blocks, as the audio thread would.
+void feed(VoiceProcessor& p, const std::vector<float>& input, size_t from, size_t to, int block = 480) {
+    juce::AudioBuffer<float> buffer(1, block);
+    juce::MidiBuffer midi;
+    for (size_t position = from; position < to; position += static_cast<size_t>(block)) {
+        const int n = static_cast<int>(std::min(static_cast<size_t>(block), to - position));
+        std::copy_n(input.begin() + static_cast<std::ptrdiff_t>(position), n, buffer.getWritePointer(0));
+        juce::AudioBuffer<float> view(buffer.getArrayOfWritePointers(), 1, n);
+        p.processBlock(view, midi);
+    }
+}
+
+std::vector<float> allParams(VoiceProcessor& p) {
+    std::vector<float> values;
+    for (const auto& spec : paramSpecs()) values.push_back(param(p, spec.id));
+    return values;
+}
+
+int savedMicCount(VoiceProcessor& p) {
+    const auto xml = juce::parseXML(saved(p));
+    if (xml == nullptr || xml->getChildByName("Measures") == nullptr) return -1;
+    return xml->getChildByName("Measures")->getNumChildElements();
+}
+
+// Runs a whole Learn on `input` with the fake clock moving along with the audio.
+void learnAll(VoiceProcessor& p, const std::vector<float>& input, double& now) {
+    p.startLearn();
+    feed(p, input, 0, input.size());
+    now += static_cast<double>(input.size()) / 48000.0;
+    p.pumpLearnForTesting();
+}
+
+} // namespace
+
+TEST_CASE("Learn captures from processBlock and applies the result", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    double now = 100.0;
+    p->setClockForTesting([&now] { return now; });
+    const MicKey a{"mic-a", 0};
+    load(*p, stateXml("<Measures>" + micXml("mic-a", "Mic A", -50.0f, -20.0f, 0.0f, "-10") + micXml("mic-b", "Mic B") +
+                      "</Measures><Overrides><O id=\"eq_presence_db\" d=\"1.5\"/></Overrides>"));
+    p->setMicrophone(a, "Mic A", -10.0f);
+    REQUIRE(p->isModified());
+    const auto paramsBefore = allParams(*p);
+    const auto stateBefore = saved(*p);
+
+    CHECK(p->learnStatus().phase == LearnPhase::idle);
+    CHECK_FALSE(p->isLearning());
+    p->startLearn();
+    CHECK(p->isLearning());
+    CHECK(p->learnStatus().phase == LearnPhase::waitingForAudio);
+    p->pumpLearnForTesting();
+    CHECK(p->learnStatus().phase == LearnPhase::waitingForAudio);
+    CHECK(p->learnStatus().progress == 0.0f);
+
+    const auto input = learnInput();
+    constexpr size_t second = 48000;
+    feed(*p, input, 0, second * 3 / 2);
+    now += 1.5;
+    p->pumpLearnForTesting();
+    auto status = p->learnStatus();
+    CHECK(status.phase == LearnPhase::silence);
+    CHECK(status.progress == Approx(0.5f).margin(0.02));
+    CHECK(status.levelDb == Approx(-60.0f).margin(6.0));
+
+    feed(*p, input, second * 3 / 2, second * 8);
+    now += 6.5;
+    p->pumpLearnForTesting();
+    status = p->learnStatus();
+    CHECK(status.phase == LearnPhase::speech);
+    CHECK(status.progress == Approx(0.5f).margin(0.02));
+    CHECK(p->isLearning());
+
+    feed(*p, input, second * 8, input.size());
+    now += 5.5;
+    p->pumpLearnForTesting();
+    status = p->learnStatus();
+    INFO(status.message);
+    REQUIRE(status.phase == LearnPhase::done);
+    CHECK_FALSE(p->isLearning());
+    CHECK(status.progress == 1.0f);
+    CHECK(status.message.isEmpty());
+    CHECK(status.notes.size() >= 4);
+
+    // Stored under the microphone in use, replacing its old measures, with the volume at the start.
+    const auto m = p->currentMeasures();
+    REQUIRE(m.has_value());
+    CHECK(m->noiseDb == Approx(-60.0f).margin(2.0)); // the input, not the gated output
+    CHECK(m->speechDb == Approx(-28.0f).margin(2.0));
+    REQUIRE(m->inputVolumeDb.has_value());
+    CHECK(*m->inputVolumeDb == Approx(-10.0f));
+    CHECK(std::abs((juce::Time::getCurrentTime() - m->when).inSeconds()) < 60.0);
+    CHECK(savedMicCount(*p) == 2);
+    // offsets cleared, parameters recomputed from the preset and the new measures
+    CHECK_FALSE(p->isModified());
+    const auto expected = computeSettings(PresetId::clearCall, &*m, -10.0f);
+    for (const auto& spec : paramSpecs()) {
+        INFO(spec.id);
+        CHECK(param(*p, spec.id) == Approx(getValue(expected, spec.id)).margin(spec.step));
+    }
+
+    SECTION("undo puts back the preset, offsets and measures from before") {
+        p->undoLearn();
+        CHECK(p->learnStatus().phase == LearnPhase::idle);
+        CHECK(p->isModified());
+        REQUIRE(p->currentMeasures().has_value());
+        CHECK(p->currentMeasures()->noiseDb == Approx(-50.0f));
+        CHECK(saved(*p) == stateBefore);
+        const auto paramsAfter = allParams(*p);
+        for (size_t i = 0; i < paramsBefore.size(); ++i) CHECK(paramsAfter[i] == Approx(paramsBefore[i]));
+        p->undoLearn(); // only once
+        CHECK(saved(*p) == stateBefore);
+    }
+    SECTION("dismissing the result keeps it and forgets the undo") {
+        p->cancelLearn();
+        CHECK(p->learnStatus().phase == LearnPhase::idle);
+        CHECK(p->learnStatus().notes.empty());
+        p->undoLearn();
+        REQUIRE(p->currentMeasures().has_value());
+        CHECK(p->currentMeasures()->noiseDb == Approx(-60.0f).margin(2.0));
+        CHECK_FALSE(p->isModified());
+    }
+    SECTION("the measures survive a state round trip") {
+        VoiceProcessor q;
+        load(q, saved(*p));
+        q.setMicrophone(a, "Mic A", -10.0f);
+        REQUIRE(q.currentMeasures().has_value());
+        CHECK(q.currentMeasures()->speechDb == Approx(m->speechDb).margin(1e-3));
+        CHECK(*q.currentMeasures()->inputVolumeDb == Approx(-10.0f));
+    }
+}
+
+TEST_CASE("Learn keeps going when the preset changes and starts afresh when asked again", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    double now = 0.0;
+    p->setClockForTesting([&now] { return now; });
+    p->setMicrophone(MicKey{"mic-a", 0}, "Mic A", std::nullopt);
+    const auto input = learnInput();
+
+    p->startLearn();
+    feed(*p, input, 0, 48000 * 4);
+    now += 4.0;
+    p->pumpLearnForTesting();
+    CHECK(p->learnStatus().phase == LearnPhase::speech);
+
+    SECTION("a preset chosen during Learn") {
+        p->setPreset(PresetId::natural);
+        CHECK(p->isLearning());
+        feed(*p, input, 48000 * 4, input.size());
+        p->pumpLearnForTesting();
+        REQUIRE(p->learnStatus().phase == LearnPhase::done);
+        CHECK(p->preset() == PresetId::natural);
+        const auto m = p->currentMeasures();
+        REQUIRE(m.has_value());
+        CHECK_FALSE(m->inputVolumeDb.has_value()); // the device reported no volume
+        const auto expected = computeSettings(PresetId::natural, &*m, std::nullopt);
+        CHECK(param(*p, "gate_open_db") == Approx(expected.gate.openDb).margin(0.06));
+        p->undoLearn();
+        CHECK(p->preset() == PresetId::natural); // the preset it had when Learn finished
+        CHECK_FALSE(p->currentMeasures().has_value());
+    }
+    SECTION("startLearn during a Learn starts over") {
+        p->startLearn();
+        CHECK(p->learnStatus().phase == LearnPhase::waitingForAudio);
+        CHECK(p->learnStatus().progress == 0.0f);
+        feed(*p, input, 0, 48000);
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().phase == LearnPhase::silence);
+        CHECK(p->learnStatus().progress == Approx(1.0f / 3.0f).margin(0.02));
+    }
+    SECTION("loading a state ends it") {
+        load(*p, stateXml("", "warm-full"));
+        CHECK(p->learnStatus().phase == LearnPhase::idle);
+        CHECK_FALSE(p->isLearning());
+        feed(*p, input, 48000 * 4, input.size());
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().phase == LearnPhase::idle);
+        CHECK_FALSE(p->currentMeasures().has_value());
+    }
+    SECTION("cancelLearn stops it and stores nothing") {
+        p->cancelLearn();
+        CHECK(p->learnStatus().phase == LearnPhase::idle);
+        CHECK_FALSE(p->isLearning());
+        feed(*p, input, 48000 * 4, input.size());
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().phase == LearnPhase::idle);
+        CHECK_FALSE(p->currentMeasures().has_value());
+        CHECK(savedMicCount(*p) == 0);
+    }
+}
+
+TEST_CASE("Learn fails when no audio arrives", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    double now = 50.0;
+    p->setClockForTesting([&now] { return now; });
+    p->setMicrophone(MicKey{"mic-a", 0}, "Mic A", std::nullopt);
+
+    SECTION("nothing at all for 5 s") {
+        p->startLearn();
+        now += 4.9;
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().phase == LearnPhase::waitingForAudio);
+        CHECK(p->isLearning());
+        now += 0.1;
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().phase == LearnPhase::failed);
+        CHECK(p->learnStatus().message == kNoAudio);
+        CHECK_FALSE(p->isLearning());
+        // late audio changes nothing
+        const auto input = learnInput();
+        feed(*p, input, 0, input.size());
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().phase == LearnPhase::failed);
+        CHECK_FALSE(p->currentMeasures().has_value());
+
+        // and a new Learn starts clean
+        p->startLearn();
+        CHECK(p->learnStatus().phase == LearnPhase::waitingForAudio);
+        CHECK(p->learnStatus().message.isEmpty());
+        CHECK(p->isLearning());
+    }
+    SECTION("audio that stops half way") {
+        const auto input = learnInput();
+        p->startLearn();
+        feed(*p, input, 0, 48000);
+        now += 1.0;
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().phase == LearnPhase::silence);
+        now += 4.9;
+        p->pumpLearnForTesting();
+        CHECK(p->isLearning());
+        now += 0.2;
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().phase == LearnPhase::failed);
+        CHECK(p->learnStatus().message == kNoAudio);
+        CHECK_FALSE(p->isLearning());
+    }
+    SECTION("a reading nobody hears") {
+        const auto quiet = fixomic::test::pinkNoise(48000 * 27 / 2, -60.0f, 21); // 13.5 s
+        p->startLearn();
+        feed(*p, quiet, 0, quiet.size());
+        now += 13.5;
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().phase == LearnPhase::failed);
+        CHECK(p->learnStatus().message ==
+              juce::String::fromUTF8("Non ti ho sentito abbastanza: riprova più vicino al microfono."));
+        CHECK_FALSE(p->currentMeasures().has_value());
+    }
+}
+
+TEST_CASE("Changing microphone cancels Learn", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    double now = 0.0;
+    p->setClockForTesting([&now] { return now; });
+    const MicKey a{"mic-a", 0};
+    const MicKey b{"mic-b", 0};
+    p->setMicrophone(a, "Mic A", -10.0f);
+    const auto input = learnInput();
+
+    const auto checkNothingStored = [&] {
+        CHECK(p->learnStatus().phase == LearnPhase::failed);
+        CHECK(p->learnStatus().message == kMicChanged);
+        CHECK_FALSE(p->isLearning());
+        feed(*p, input, 0, input.size());
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().phase == LearnPhase::failed);
+        CHECK_FALSE(p->currentMeasures().has_value()); // nothing for B
+        p->setMicrophone(a, "Mic A", -10.0f);
+        CHECK_FALSE(p->currentMeasures().has_value()); // nor for A
+        CHECK(savedMicCount(*p) == 0);
+    };
+
+    p->startLearn();
+    feed(*p, input, 0, 48000 * 2);
+    now += 2.0;
+    p->pumpLearnForTesting();
+    REQUIRE(p->learnStatus().phase == LearnPhase::silence);
+    p->setMicrophone(a, "Mic A", -10.0f); // the same microphone again, as every tick does
+    p->setMicrophone(a, "Mic A", -8.0f);  // its volume moved: still the same microphone
+    CHECK(p->isLearning());
+
+    SECTION("during the capture") {
+        p->setMicrophone(b, "Mic B", -10.0f);
+        checkNothingStored();
+    }
+    SECTION("during the analysis") {
+        feed(*p, input, 48000 * 2, input.size());
+        p->pumpLearnForTesting(false);
+        REQUIRE(p->learnStatus().phase == LearnPhase::analyzing);
+        CHECK(p->isLearning());
+        p->setMicrophone(b, "Mic B", -10.0f);
+        checkNothingStored();
+    }
+    SECTION("a channel is another microphone") {
+        p->setMicrophone(MicKey{"mic-a", 1}, "Mic A (2)", -10.0f);
+        CHECK(p->learnStatus().message == kMicChanged);
+    }
+}
+
+TEST_CASE("Destroying the processor during Learn is safe", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    // An audio thread that plays noise through processBlock until told to stop.
+    struct AudioThread {
+        VoiceProcessor& p;
+        int block;
+        std::atomic<bool> running{true};
+        std::atomic<int> blocks{0};
+        std::thread thread;
+        AudioThread(VoiceProcessor& processor, int blockSize) : p(processor), block(blockSize) {
+            thread = std::thread([this] {
+                juce::AudioBuffer<float> buffer(1, block);
+                juce::MidiBuffer midi;
+                juce::Random random(3);
+                // Filled once: the thread spends its time in processBlock, not in making noise.
+                for (int i = 0; i < block; ++i) buffer.setSample(0, i, 0.01f * (2.0f * random.nextFloat() - 1.0f));
+                while (running.load()) {
+                    p.processBlock(buffer, midi);
+                    blocks.fetch_add(1);
+                }
+            });
+        }
+        void waitForBlocks(int count) {
+            const int target = blocks.load() + count;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (blocks.load() < target && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+        }
+        // Waits a random fraction of a block, so the main thread does not always act at the same
+        // point of the audio thread's loop.
+        static void jitter(juce::Random& random) {
+            const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(random.nextInt(300));
+            while (std::chrono::steady_clock::now() < until) {
+            }
+        }
+        void stop() {
+            running.store(false);
+            thread.join();
+        }
+    };
+
+    SECTION("destroyed while capturing, once the audio thread has stopped") {
+        auto p = makeProcessor(48000.0, 64);
+        p->startLearn();
+        AudioThread audio(*p, 64);
+        audio.waitForBlocks(200);
+        audio.stop();
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().phase == LearnPhase::silence);
+        p.reset(); // frees the capture buffer
+    }
+    SECTION("destroyed while analysing") {
+        auto p = makeProcessor();
+        const auto input = learnInput();
+        p->startLearn();
+        feed(*p, input, 0, input.size());
+        p->pumpLearnForTesting(false);
+        REQUIRE(p->learnStatus().phase == LearnPhase::analyzing);
+        p.reset(); // joins the analysis thread
+    }
+    SECTION("started, restarted and cancelled while the audio thread writes") {
+        // A buffer freed while the audio thread still copies into it is written after the free;
+        // AddressSanitizer reports it only if the copy outlasts the free, and ASan frees about
+        // 1 KB per microsecond while the copy writes about half that. So here one block fills the
+        // whole (short) capture, every module is off so a block is mostly that copy, and Learn is
+        // cancelled at a random moment soon after it starts.
+        constexpr double kSilence = 0.1, kSpeech = 0.2;
+        constexpr int kWholeCapture = 14400; // (0.1 + 0.2) s at 48 kHz, one block
+        auto p = makeProcessor(48000.0, kWholeCapture);
+        p->setLearnSecondsForTesting(kSilence, kSpeech);
+        switchEverythingOff(*p);
+        AudioThread audio(*p, kWholeCapture);
+        juce::Random random(5);
+        for (int round = 0; round < 300; ++round) {
+            p->startLearn();
+            AudioThread::jitter(random);
+            if (round % 3 == 0) {
+                p->startLearn(); // frees the first buffer while the audio thread may write
+                AudioThread::jitter(random);
+            }
+            p->cancelLearn();
+            CHECK_FALSE(p->isLearning());
+        }
+        p->startLearn();
+        audio.waitForBlocks(2);
+        audio.stop();
+        p.reset();
+    }
 }
