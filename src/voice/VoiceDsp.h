@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace fixomic::voice {
@@ -94,6 +96,32 @@ public:
 private:
     float coefficient_ = 1.0f;
     float value_ = 0.0f;
+};
+
+// Linear dry/processed crossfade for a module's on switch: 0 = dry, 1 = fully processed. Takes
+// `ms` to cross; snap() jumps to the state with no fade (the "start at target" ruling). Counts
+// whole samples, so it reaches 0 and 1 exactly.
+//
+// Threading: all methods are allocation-free.
+class OnOffFade {
+public:
+    void prepare(double sampleRate, float ms = 10.0f) noexcept {
+        steps_ = std::max(1, static_cast<int>(std::lround(static_cast<double>(ms) * 0.001 * sampleRate)));
+        pos_ = std::clamp(pos_, 0, steps_);
+    }
+    void snap(bool on) noexcept { pos_ = on ? steps_ : 0; }
+
+    // Moves one sample toward `on` and returns the processed share.
+    float next(bool on) noexcept {
+        pos_ = on ? std::min(pos_ + 1, steps_) : std::max(pos_ - 1, 0);
+        return pos_ == steps_ ? 1.0f : static_cast<float>(pos_) / static_cast<float>(steps_);
+    }
+    // Switched off and fully faded out: the module may skip its processing.
+    bool idle(bool on) const noexcept { return !on && pos_ == 0; }
+
+private:
+    int steps_ = 1;
+    int pos_ = 1;
 };
 
 } // namespace fixomic::voice

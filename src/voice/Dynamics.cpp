@@ -169,4 +169,82 @@ void PeakLimiter::process(float* io, int n) noexcept {
     reductionDb_.store(lowestGain >= 1.0f ? 0.0f : gainToDb(lowestGain), std::memory_order_relaxed);
 }
 
+// ---- Compressor ----------------------------------------------------------------------------
+
+namespace {
+
+constexpr float kCompressorDetectorMs = 5.0f;
+constexpr float kMakeupSmoothingMs = 20.0f;
+
+} // namespace
+
+float Compressor::staticGainDb(float inputDb, float thresholdDb, float ratio, float kneeDb) noexcept {
+    const float slope = 1.0f / std::max(ratio, 1.0f) - 1.0f;
+    const float knee = std::max(kneeDb, 0.0f);
+    const float over = inputDb - thresholdDb;
+    if (2.0f * over < -knee) return 0.0f;
+    if (knee > 0.0f && 2.0f * std::abs(over) <= knee) {
+        const float d = over + knee / 2.0f;
+        return slope * d * d / (2.0f * knee);
+    }
+    return slope * over;
+}
+
+void Compressor::prepare(double sampleRate) {
+    sampleRate_ = sampleRate;
+    meanSquare_.setTime(kCompressorDetectorMs, sampleRate_);
+    makeupCoefficient_ = onePoleCoefficient(kMakeupSmoothingMs, sampleRate_);
+    fade_.prepare(sampleRate_);
+    setParams(params_);
+    reset();
+}
+
+void Compressor::setParams(const CompressorParams& params) noexcept {
+    const bool wasIdle = fade_.idle(params_.on);
+    params_ = params;
+    attackCoefficient_ = onePoleCoefficient(params_.attackMs, sampleRate_);
+    releaseCoefficient_ = onePoleCoefficient(params_.releaseMs, sampleRate_);
+    if (fresh_) fade_.snap(params_.on);
+    if (fresh_ || wasIdle) settle();
+}
+
+void Compressor::reset() noexcept {
+    fade_.snap(params_.on);
+    fresh_ = true;
+    settle();
+}
+
+void Compressor::settle() noexcept {
+    meanSquare_.reset();
+    gr_ = 0.0f;
+    makeup_ = params_.makeupDb;
+    clear_ = true;
+    reductionDb_.store(0.0f, std::memory_order_relaxed);
+}
+
+void Compressor::process(float* io, int n) noexcept {
+    fresh_ = false;
+    if (fade_.idle(params_.on)) {
+        if (!clear_) settle(); // switched off and faded out: clean slate for the next switch-on
+        return;
+    }
+    clear_ = false;
+
+    float deepest = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        const float x = std::isfinite(io[i]) ? io[i] : 0.0f;
+
+        const float levelDb = 10.0f * std::log10(meanSquare_.process(x) + 1e-12f);
+        const float target = staticGainDb(levelDb, params_.thresholdDb, params_.ratio, params_.kneeDb);
+        gr_ += (target - gr_) * (target < gr_ ? attackCoefficient_ : releaseCoefficient_);
+        makeup_ += (params_.makeupDb - makeup_) * makeupCoefficient_;
+        deepest = std::min(deepest, gr_);
+
+        const float wet = x * dbToGain(gr_ + makeup_);
+        const float mix = fade_.next(params_.on);
+        io[i] = mix >= 1.0f ? wet : x + mix * (wet - x);
+    }
+    reductionDb_.store(deepest, std::memory_order_relaxed);
+}
+
 } // namespace fixomic::voice

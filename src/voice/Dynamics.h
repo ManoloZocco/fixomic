@@ -112,4 +112,49 @@ private:
     std::atomic<float> reductionDb_{0.0f};
 };
 
+struct CompressorParams {
+    bool on = true;
+    float thresholdDb = -24.0f;
+    float ratio = 3.0f;
+    float kneeDb = 6.0f;
+    float attackMs = 8.0f;
+    float releaseMs = 120.0f;
+    float makeupDb = 6.0f;
+};
+
+// Feed-forward compressor with a soft knee (Giannoulis et al., "Digital Dynamic Range Compressor
+// Design", 2012): a 5 ms mean-square detector feeds the static curve, the gain reduction is smoothed
+// with an attack (more reduction) and a release (less), and a 20 ms smoothed makeup follows.
+class Compressor {
+public:
+    void prepare(double sampleRate);
+    void reset() noexcept;
+    void setParams(const CompressorParams& params) noexcept;
+    void process(float* io, int n) noexcept;
+
+    // Largest gain reduction applied during the last process() call, in dB (<= 0), makeup excluded.
+    float gainReductionDb() const noexcept { return reductionDb_.load(std::memory_order_relaxed); }
+
+    // Gain change in dB (<= 0) of the static curve at inputDb. A ratio below 1 counts as 1 and a
+    // negative knee as 0 (hard knee).
+    static float staticGainDb(float inputDb, float thresholdDb, float ratio, float kneeDb) noexcept;
+
+private:
+    void settle() noexcept;
+
+    double sampleRate_ = 48000.0;
+    CompressorParams params_;
+    MeanSquare meanSquare_;
+    OnOffFade fade_;
+    float attackCoefficient_ = 1.0f;
+    float releaseCoefficient_ = 1.0f;
+    float makeupCoefficient_ = 1.0f;
+    float gr_ = 0.0f;     // dB, <= 0
+    float makeup_ = 0.0f; // dB
+    bool fresh_ = true;
+    bool clear_ = true;
+
+    std::atomic<float> reductionDb_{0.0f};
+};
+
 } // namespace fixomic::voice

@@ -382,3 +382,149 @@ TEST_CASE("PeakLimiter treats a non-finite sample as silence", "[voice]") {
     }
     CHECK(limiter.gainReductionDb() == Approx(0.0f).margin(1e-6));
 }
+
+// ---- Compressor ----------------------------------------------------------------------------
+
+namespace {
+
+// Compressor holds atomics and cannot be returned by value: configure it in the constructor.
+struct TestCompressor : Compressor {
+    explicit TestCompressor(const CompressorParams& params, double fs = kFs) {
+        prepare(fs);
+        setParams(params);
+        reset();
+    }
+};
+
+std::vector<float> sineAtRmsDb(float rmsDb, int count, double hz = 1000.0, double fs = kFs) {
+    std::vector<float> out(static_cast<size_t>(count));
+    const float amplitude = dbToGain(rmsDb) * std::numbers::sqrt2_v<float>;
+    for (int i = 0; i < count; ++i) {
+        out[static_cast<size_t>(i)] = amplitude * static_cast<float>(std::sin(2.0 * std::numbers::pi * hz * i / fs));
+    }
+    return out;
+}
+
+double rmsOf(const std::vector<float>& v, size_t from, size_t to) {
+    double sum = 0.0;
+    for (size_t i = from; i < to; ++i) sum += static_cast<double>(v[i]) * v[i];
+    return std::sqrt(sum / static_cast<double>(to - from));
+}
+
+void processInBlocks(Compressor& compressor, std::vector<float>& signal, int block = 480) {
+    for (size_t i = 0; i < signal.size(); i += static_cast<size_t>(block)) {
+        const int n = static_cast<int>(std::min<size_t>(static_cast<size_t>(block), signal.size() - i));
+        compressor.process(signal.data() + i, n);
+    }
+}
+
+} // namespace
+
+TEST_CASE("Compressor static curve follows the soft knee", "[voice]") {
+    // threshold -24, ratio 3, knee 6: knee spans -27..-21.
+    CHECK(Compressor::staticGainDb(-40.0f, -24.0f, 3.0f, 6.0f) == Approx(0.0f).margin(1e-6));
+    CHECK(Compressor::staticGainDb(-27.0f, -24.0f, 3.0f, 6.0f) == Approx(0.0f).margin(1e-6));
+    CHECK(Compressor::staticGainDb(-24.0f, -24.0f, 3.0f, 6.0f) == Approx(-0.5f).margin(0.05));
+    CHECK(Compressor::staticGainDb(-21.0f, -24.0f, 3.0f, 6.0f) == Approx(-2.0f).margin(0.01)); // = hard curve here
+    CHECK(Compressor::staticGainDb(-12.0f, -24.0f, 3.0f, 6.0f) == Approx(-8.0f).margin(0.01));
+    // Hard knee, and degenerate settings do not divide by zero or amplify.
+    CHECK(Compressor::staticGainDb(-12.0f, -24.0f, 4.0f, 0.0f) == Approx(-9.0f).margin(1e-5));
+    CHECK(Compressor::staticGainDb(-24.0f, -24.0f, 4.0f, 0.0f) == Approx(0.0f).margin(1e-6));
+    CHECK(Compressor::staticGainDb(-12.0f, -24.0f, 0.5f, 6.0f) == Approx(0.0f).margin(1e-6));
+    CHECK(Compressor::staticGainDb(-12.0f, -24.0f, 3.0f, -4.0f) == Approx(-8.0f).margin(0.01));
+}
+
+TEST_CASE("Compressor settles on the static curve", "[voice]") {
+    CompressorParams params;
+    params.makeupDb = 0.0f;
+    TestCompressor compressor(params);
+    auto signal = sineAtRmsDb(-12.0f, static_cast<int>(kFs));
+    const auto input = signal;
+    processInBlocks(compressor, signal);
+    const size_t from = signal.size() - 4800;
+    const double gainDb = 20.0 * std::log10(rmsOf(signal, from, signal.size()) / rmsOf(input, from, input.size()));
+    CHECK(gainDb == Approx(-8.0).margin(0.3));
+    CHECK(compressor.gainReductionDb() == Approx(-8.0f).margin(0.3));
+}
+
+TEST_CASE("Compressor applies makeup and starts at its target", "[voice]") {
+    // Far below the threshold only the makeup acts, from the very first block.
+    TestCompressor compressor({}); // makeup +6
+    auto signal = sineAtRmsDb(-50.0f, 4800);
+    const auto input = signal;
+    processInBlocks(compressor, signal);
+    const double gainDb = 20.0 * std::log10(rmsOf(signal, 480, 4800) / rmsOf(input, 480, 4800));
+    CHECK(gainDb == Approx(6.0).margin(0.1));
+    CHECK(compressor.gainReductionDb() == Approx(0.0f).margin(1e-3));
+
+    // A later makeup change glides rather than steps.
+    CompressorParams params;
+    params.makeupDb = 0.0f;
+    compressor.setParams(params);
+    std::vector<float> next = sineAtRmsDb(-50.0f, 480);
+    compressor.process(next.data(), 480);
+    const double early = 20.0 * std::log10(rmsOf(next, 0, 48) / rmsOf(input, 0, 48));
+    CHECK(early > 4.0);
+}
+
+TEST_CASE("Compressor attacks and releases with its time constants", "[voice]") {
+    CompressorParams params;
+    params.makeupDb = 0.0f;
+    params.attackMs = 20.0f;
+    params.releaseMs = 200.0f;
+    TestCompressor compressor(params);
+
+    // Loud burst: after 5 ms the reduction has only just begun, after 200 ms it is nearly done.
+    auto burst = sineAtRmsDb(-12.0f, static_cast<int>(kFs));
+    std::vector<float> head(burst.begin(), burst.begin() + 240);
+    compressor.process(head.data(), 240);
+    CHECK(compressor.gainReductionDb() > -3.0f);
+    std::vector<float> rest(burst.begin() + 240, burst.begin() + 9600);
+    compressor.process(rest.data(), static_cast<int>(rest.size()));
+    CHECK(compressor.gainReductionDb() < -6.0f);
+    std::vector<float> longer(burst.begin() + 9600, burst.end());
+    compressor.process(longer.data(), static_cast<int>(longer.size()));
+    REQUIRE(compressor.gainReductionDb() == Approx(-8.0f).margin(0.3));
+
+    // Back to silence: after 50 ms the release is still holding most of the reduction.
+    std::vector<float> silence(2400, 0.0f);
+    compressor.process(silence.data(), 2400);
+    CHECK(compressor.gainReductionDb() < -4.0f);
+}
+
+TEST_CASE("Compressor off passes the input, fades on a switch and stays finite", "[voice]") {
+    CompressorParams params;
+    params.on = false;
+    TestCompressor compressor(params);
+    const auto input = sineAtRmsDb(-12.0f, 4800);
+    auto output = input;
+    compressor.process(output.data(), static_cast<int>(output.size()));
+    CHECK(output == input);
+    CHECK(compressor.gainReductionDb() == 0.0f);
+
+    // On again: the first sample is still dry, the effect comes in over 10 ms.
+    params.on = true;
+    compressor.setParams(params);
+    auto louder = sineAtRmsDb(-12.0f, 48000);
+    auto processed = louder;
+    for (size_t i = 0; i < processed.size(); ++i) compressor.process(processed.data() + i, 1);
+    CHECK(processed[1] == Approx(louder[1]).margin(1e-3));
+    CHECK(rmsOf(processed, 40000, 48000) > 0.0);
+
+    // Switch off: after the fade the output is the input exactly.
+    params.on = false;
+    compressor.setParams(params);
+    auto again = louder;
+    for (size_t i = 0; i < again.size(); ++i) compressor.process(again.data() + i, 1);
+    for (size_t i = 480; i < again.size(); ++i) REQUIRE(again[i] == louder[i]);
+    CHECK(compressor.gainReductionDb() == 0.0f);
+
+    // A NaN and an inf in the middle do not poison it.
+    params.on = true;
+    compressor.setParams(params);
+    auto bad = sineAtRmsDb(-12.0f, 9600);
+    bad[3000] = std::numeric_limits<float>::quiet_NaN();
+    bad[4000] = std::numeric_limits<float>::infinity();
+    processInBlocks(compressor, bad);
+    for (const float y : bad) REQUIRE(std::isfinite(y));
+}
