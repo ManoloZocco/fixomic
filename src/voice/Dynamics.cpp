@@ -1,0 +1,171 @@
+#include "voice/Dynamics.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace fixomic::voice {
+
+namespace {
+
+constexpr float kDetectorHighpassHz = 100.0f;
+constexpr float kDetectorHighpassQ = 0.707f;
+constexpr float kDetectorTimeMs = 10.0f;
+
+int msToSamples(float ms, double sampleRate) noexcept {
+    return std::max(0, static_cast<int>(std::lround(static_cast<double>(ms) * sampleRate / 1000.0)));
+}
+
+} // namespace
+
+// ---- Gate ----------------------------------------------------------------------------------
+
+void Gate::prepare(double sampleRate, int lookaheadSamples) {
+    sampleRate_ = sampleRate;
+    lookahead_ = std::max(lookaheadSamples, 0);
+    delay_.prepare(lookahead_);
+    highpass_.setup(SvfShape::highpass, sampleRate_, kDetectorHighpassHz, kDetectorHighpassQ);
+    meanSquare_.setTime(kDetectorTimeMs, sampleRate_);
+    setParams(params_);
+    reset();
+}
+
+void Gate::setParams(const GateParams& params) noexcept {
+    params_ = params;
+    params_.hysteresisDb = std::max(params_.hysteresisDb, 0.0f);
+    rangeDb_ = std::min(params_.rangeDb, 0.0f);
+    holdSamples_ = msToSamples(params_.holdMs, sampleRate_);
+    holdLeft_ = std::min(holdLeft_, holdSamples_);
+    const float span = std::abs(rangeDb_);
+    attackStep_ = span / static_cast<float>(std::max(1, msToSamples(params_.attackMs, sampleRate_)));
+    releaseStep_ = span / static_cast<float>(std::max(1, msToSamples(params_.releaseMs, sampleRate_)));
+    if (fresh_) snapToTarget();
+}
+
+void Gate::reset() noexcept {
+    delay_.reset();
+    highpass_.reset();
+    meanSquare_.reset();
+    openState_ = false;
+    holdLeft_ = 0;
+    fresh_ = true;
+    snapToTarget();
+}
+
+void Gate::snapToTarget() noexcept {
+    gain_ = params_.on ? rangeDb_ : 0.0f;
+    gainDb_.store(gain_, std::memory_order_relaxed);
+    open_.store(openState_, std::memory_order_relaxed);
+}
+
+void Gate::process(float* io, int n) noexcept {
+    fresh_ = false;
+    const float openDb = params_.openDb;
+    const float closeDb = openDb - params_.hysteresisDb;
+    float linear = dbToGain(gain_); // refreshed only while the gain moves
+    for (int i = 0; i < n; ++i) {
+        const float x = io[i];
+
+        const float meanSquare = meanSquare_.process(highpass_.process(x));
+        const float levelDb = 10.0f * std::log10(meanSquare + 1e-12f);
+        if (levelDb >= openDb) {
+            openState_ = true;
+            holdLeft_ = holdSamples_;
+        } else if (levelDb < closeDb && openState_) {
+            if (holdLeft_ > 0) --holdLeft_;
+            else openState_ = false;
+        }
+
+        const float target = (!params_.on || openState_) ? 0.0f : rangeDb_;
+        if (gain_ < target) {
+            gain_ = std::min(target, gain_ + attackStep_);
+            linear = dbToGain(gain_);
+        } else if (gain_ > target) {
+            gain_ = std::max(target, gain_ - releaseStep_);
+            linear = dbToGain(gain_);
+        }
+        io[i] = delay_.push(x, lookahead_) * linear;
+    }
+    gainDb_.store(gain_, std::memory_order_relaxed);
+    open_.store(openState_, std::memory_order_relaxed);
+}
+
+// ---- PeakLimiter ---------------------------------------------------------------------------
+
+void PeakLimiter::prepare(double sampleRate, int lookaheadSamples) {
+    sampleRate_ = sampleRate;
+    lookahead_ = std::max(lookaheadSamples, 0);
+    window_ = lookahead_ + 1;
+    delay_.prepare(lookahead_);
+    minValue_.assign(static_cast<size_t>(window_), 1.0f);
+    minIndex_.assign(static_cast<size_t>(window_), 0);
+    box_.assign(static_cast<size_t>(window_), 1.0f);
+    setParams(params_);
+    reset();
+}
+
+void PeakLimiter::setParams(const LimiterParams& params) noexcept {
+    params_ = params;
+    ceiling_ = dbToGain(params_.ceilingDb);
+    releaseCoefficient_ = onePoleCoefficient(params_.releaseMs, sampleRate_);
+}
+
+void PeakLimiter::reset() noexcept {
+    delay_.reset();
+    minHead_ = 0;
+    minCount_ = 0;
+    sampleCounter_ = 0;
+    std::fill(box_.begin(), box_.end(), 1.0f);
+    boxPos_ = 0;
+    boxSum_ = static_cast<double>(window_);
+    gain_ = 1.0f;
+    reductionDb_.store(0.0f, std::memory_order_relaxed);
+}
+
+void PeakLimiter::process(float* io, int n) noexcept {
+    float lowestGain = 1.0f;
+    const int capacity = window_;
+    for (int i = 0; i < n; ++i) {
+        const float x = io[i];
+
+        // Gain this sample needs to stay at or under the ceiling.
+        const float magnitude = std::abs(x);
+        const float required = (params_.on && magnitude > ceiling_) ? ceiling_ / magnitude : 1.0f;
+
+        // Sliding minimum of `required` over the last `window_` samples. The deque holds
+        // (index, value) pairs with increasing values; the front is the minimum.
+        if (minCount_ > 0 && minIndex_[static_cast<size_t>(minHead_)] <= sampleCounter_ - window_) {
+            minHead_ = minHead_ + 1 == capacity ? 0 : minHead_ + 1;
+            --minCount_;
+        }
+        while (minCount_ > 0) {
+            int back = minHead_ + minCount_ - 1;
+            if (back >= capacity) back -= capacity;
+            if (minValue_[static_cast<size_t>(back)] < required) break;
+            --minCount_;
+        }
+        int slot = minHead_ + minCount_;
+        if (slot >= capacity) slot -= capacity;
+        minValue_[static_cast<size_t>(slot)] = required;
+        minIndex_[static_cast<size_t>(slot)] = sampleCounter_;
+        ++minCount_;
+        ++sampleCounter_;
+        const float held = minValue_[static_cast<size_t>(minHead_)];
+
+        // Moving average of the held minimum over the same window: the gain ramps down over
+        // `window_` samples and reaches the held value exactly when the peak leaves the delay.
+        boxSum_ += static_cast<double>(held) - static_cast<double>(box_[static_cast<size_t>(boxPos_)]);
+        box_[static_cast<size_t>(boxPos_)] = held;
+        boxPos_ = boxPos_ + 1 == capacity ? 0 : boxPos_ + 1;
+        const float target = std::min(1.0f, static_cast<float>(boxSum_ / static_cast<double>(capacity)));
+
+        // Instant attack onto the smoothed target, one-pole release back up.
+        if (target < gain_) gain_ = target;
+        else gain_ += (target - gain_) * releaseCoefficient_;
+        lowestGain = std::min(lowestGain, gain_);
+
+        io[i] = delay_.push(x, lookahead_) * gain_;
+    }
+    reductionDb_.store(lowestGain >= 1.0f ? 0.0f : gainToDb(lowestGain), std::memory_order_relaxed);
+}
+
+} // namespace fixomic::voice

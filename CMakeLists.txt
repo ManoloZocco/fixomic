@@ -34,6 +34,7 @@ add_library(fixomic_core STATIC
     src/dsp/ProcessingGraph.cpp
     src/engine/EngineController.cpp
     src/voice/VoiceDsp.cpp
+    src/voice/Dynamics.cpp
     src/platform/mac/CoreAudioDevices.mm
     src/platform/mac/SystemAudioTap.mm
     src/platform/mac/AggregateIO.mm
@@ -250,6 +251,7 @@ add_executable(fixomic_tests
     tests/FrameFifoTests.cpp
     tests/AecStageTests.cpp
     tests/VoiceDspTests.cpp
+    tests/VoiceDynamicsTests.cpp
     tests/PluginChainTests.cpp
     tests/LatencyBudgetTests.cpp
     tests/ProcessingGraphTests.cpp

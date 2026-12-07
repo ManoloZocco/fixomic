@@ -1,0 +1,319 @@
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+#include <random>
+#include <vector>
+
+#include "voice/Dynamics.h"
+
+using Catch::Approx;
+using namespace fixomic::voice;
+
+namespace {
+
+constexpr double kFs = 48000.0;
+constexpr int kGateLookahead = 96;
+constexpr int kLimiterLookahead = 48;
+
+int msToSamples(double ms) {
+    return static_cast<int>(std::lround(ms * kFs / 1000.0));
+}
+
+// White noise of the given RMS level, appended to `out`.
+void appendNoise(std::vector<float>& out, std::mt19937& rng, float rmsDb, int count) {
+    std::normal_distribution<float> dist(0.0f, dbToGain(rmsDb));
+    for (int i = 0; i < count; ++i) out.push_back(dist(rng));
+}
+
+void appendSilence(std::vector<float>& out, int count) {
+    out.insert(out.end(), static_cast<size_t>(count), 0.0f);
+}
+
+// Runs the gate one sample per call and records gainDb() and isOpen() after every sample.
+struct GateTrace {
+    std::vector<float> output;
+    std::vector<float> gainDb;
+    std::vector<bool> open;
+};
+
+GateTrace runGate(Gate& gate, const std::vector<float>& input) {
+    GateTrace trace;
+    for (const float x : input) {
+        float s = x;
+        gate.process(&s, 1);
+        trace.output.push_back(s);
+        trace.gainDb.push_back(gate.gainDb());
+        trace.open.push_back(gate.isOpen());
+    }
+    return trace;
+}
+
+void setUpGate(Gate& gate, const GateParams& params = {}) {
+    gate.prepare(kFs, kGateLookahead);
+    gate.setParams(params);
+    gate.reset();
+}
+
+} // namespace
+
+TEST_CASE("Gate stays open between its thresholds", "[voice]") {
+    std::mt19937 rng(1);
+    Gate gate;
+    setUpGate(gate); // open -45, hysteresis 6 -> close -51
+
+    std::vector<float> loud;
+    appendNoise(loud, rng, -40.0f, msToSamples(500));
+    auto trace = runGate(gate, loud);
+    CHECK(trace.open.back());
+    CHECK(trace.gainDb.back() == Approx(0.0f).margin(0.01));
+
+    // -48 dBFS is below open but above close: stays open, also after a full second.
+    std::vector<float> middle;
+    appendNoise(middle, rng, -48.0f, msToSamples(1000));
+    trace = runGate(gate, middle);
+    CHECK(std::all_of(trace.open.begin(), trace.open.end(), [](bool b) { return b; }));
+    CHECK(trace.gainDb.back() == Approx(0.0f).margin(0.01));
+
+    // -60 dBFS closes after hold + release.
+    std::vector<float> quiet;
+    appendNoise(quiet, rng, -60.0f, msToSamples(100 + 150 + 200));
+    trace = runGate(gate, quiet);
+    CHECK_FALSE(trace.open.back());
+    CHECK(trace.gainDb.back() == Approx(-15.0f).margin(0.5));
+}
+
+TEST_CASE("Gate holds before releasing", "[voice]") {
+    GateParams params;
+    Gate gate;
+    setUpGate(gate, params);
+    std::mt19937 rng(2);
+
+    std::vector<float> input;
+    appendNoise(input, rng, -30.0f, msToSamples(500));
+    const size_t silenceStart = input.size();
+    appendSilence(input, msToSamples(100 + 150 + 200));
+
+    // Replica of the gate's detector to find when the level falls below close.
+    Svf hp;
+    hp.setup(SvfShape::highpass, kFs, 100.0f, 0.707f);
+    MeanSquare ms;
+    ms.setTime(10.0f, kFs);
+    size_t belowClose = 0;
+    for (size_t i = 0; i < input.size(); ++i) {
+        const float level = 10.0f * std::log10(ms.process(hp.process(input[i])) + 1e-12f);
+        if (i >= silenceStart && level < gate.closeDb()) {
+            belowClose = i;
+            break;
+        }
+    }
+    REQUIRE(belowClose > silenceStart);
+
+    const auto trace = runGate(gate, input);
+    CHECK(trace.gainDb[belowClose + static_cast<size_t>(msToSamples(params.holdMs - 5.0f))] == Approx(0.0f).margin(0.01));
+    CHECK(trace.gainDb[belowClose + static_cast<size_t>(msToSamples(params.holdMs + params.releaseMs + 20.0f))] < -14.0f);
+}
+
+TEST_CASE("Gate lookahead keeps the onset", "[voice]") {
+    Gate gate;
+    setUpGate(gate);
+
+    std::vector<float> input;
+    appendSilence(input, msToSamples(500));
+    const size_t burstStart = input.size();
+    for (int i = 0; i < msToSamples(200); ++i) {
+        input.push_back(dbToGain(-20.0f) * static_cast<float>(std::sin(2.0 * std::numbers::pi * 1000.0 * i / kFs)));
+    }
+    appendSilence(input, kGateLookahead);
+    const auto trace = runGate(gate, input);
+
+    // The burst reaches the output kGateLookahead samples later. Compare the energy of its first
+    // 2 ms in and out: that is the gain the gate applied to the onset.
+    double inSq = 0.0;
+    double outSq = 0.0;
+    const size_t span = static_cast<size_t>(msToSamples(2.0));
+    for (size_t i = 0; i < span; ++i) {
+        const float x = input[burstStart + i];
+        const float y = trace.output[burstStart + i + kGateLookahead];
+        inSq += static_cast<double>(x) * x;
+        outSq += static_cast<double>(y) * y;
+    }
+    const double gainDb = 10.0 * std::log10(outSq / inSq);
+    CHECK(gainDb > -1.0);
+}
+
+TEST_CASE("Gate off still delays by its lookahead", "[voice]") {
+    GateParams params;
+    params.on = false;
+    Gate gate;
+    setUpGate(gate, params);
+
+    std::vector<float> input(static_cast<size_t>(kGateLookahead) * 3, 0.0f);
+    input[10] = 1.0f;
+    const auto trace = runGate(gate, input);
+    for (size_t i = 0; i < input.size(); ++i) {
+        const float expected = i == 10 + kGateLookahead ? 1.0f : 0.0f;
+        CHECK(trace.output[i] == Approx(expected).margin(1e-6));
+    }
+    CHECK(trace.gainDb.back() == 0.0f);
+}
+
+TEST_CASE("Gate ignores rumble below 100 Hz", "[voice]") {
+    Gate gate;
+    setUpGate(gate);
+    std::vector<float> input;
+    for (int i = 0; i < msToSamples(2000); ++i) {
+        input.push_back(dbToGain(-30.0f) * static_cast<float>(std::sin(2.0 * std::numbers::pi * 40.0 * i / kFs)));
+    }
+    const auto trace = runGate(gate, input);
+    CHECK(std::none_of(trace.open.begin(), trace.open.end(), [](bool b) { return b; }));
+    CHECK(trace.gainDb.back() == Approx(-15.0f).margin(0.01));
+}
+
+TEST_CASE("Gate closeDb is open minus hysteresis", "[voice]") {
+    GateParams params;
+    params.openDb = -40.0f;
+    params.hysteresisDb = 8.0f;
+    Gate gate;
+    setUpGate(gate, params);
+    CHECK(gate.closeDb() == Approx(-48.0f));
+}
+
+TEST_CASE("Gate starts at its target state and follows later changes smoothly", "[voice]") {
+    // Params set after prepare() but before the first sample: no ramp from some other state.
+    Gate gate;
+    gate.prepare(kFs, kGateLookahead);
+    GateParams off;
+    off.on = false;
+    gate.setParams(off);
+    float s = 0.0f;
+    gate.process(&s, 1);
+    CHECK(gate.gainDb() == 0.0f);
+
+    // Switching on with silence at the input closes the gate with the release time, not instantly.
+    gate.setParams(GateParams{});
+    std::vector<float> silence(static_cast<size_t>(msToSamples(5)), 0.0f);
+    gate.process(silence.data(), static_cast<int>(silence.size()));
+    CHECK(gate.gainDb() < 0.0f);
+    CHECK(gate.gainDb() > -14.0f);
+}
+
+namespace {
+
+LimiterParams limiterParams(bool on = true) {
+    LimiterParams params;
+    params.on = on;
+    return params;
+}
+
+void setUpLimiter(PeakLimiter& limiter, const LimiterParams& params, double fs = kFs, int lookahead = kLimiterLookahead) {
+    limiter.prepare(fs, lookahead);
+    limiter.setParams(params);
+    limiter.reset();
+}
+
+} // namespace
+
+TEST_CASE("PeakLimiter never exceeds the ceiling", "[voice]") {
+    PeakLimiter limiter;
+    setUpLimiter(limiter, limiterParams());
+    std::mt19937 rng(7);
+    std::normal_distribution<float> body(0.0f, dbToGain(-18.0f));
+    std::uniform_real_distribution<float> chance(0.0f, 1.0f);
+    std::uniform_real_distribution<float> peak(0.5f, 2.0f); // up to +6 dBFS
+
+    std::vector<float> signal(static_cast<size_t>(10 * kFs));
+    for (float& x : signal) {
+        x = chance(rng) < 0.0005f ? (chance(rng) < 0.5f ? peak(rng) : -peak(rng)) : body(rng);
+    }
+    const float ceiling = dbToGain(-1.0f);
+    float maxAbs = 0.0f;
+    float maxInput = 0.0f;
+    for (size_t i = 0; i < signal.size(); i += 64) {
+        const int n = static_cast<int>(std::min<size_t>(64, signal.size() - i));
+        for (int j = 0; j < n; ++j) maxInput = std::max(maxInput, std::abs(signal[i + static_cast<size_t>(j)]));
+        limiter.process(signal.data() + i, n);
+        for (int j = 0; j < n; ++j) maxAbs = std::max(maxAbs, std::abs(signal[i + static_cast<size_t>(j)]));
+    }
+    REQUIRE(maxInput > 1.5f); // the test really contains peaks well above the ceiling
+    CHECK(maxAbs <= ceiling + 1e-6f);
+    CHECK(limiter.gainReductionDb() <= 0.0f);
+}
+
+TEST_CASE("PeakLimiter never exceeds the ceiling at other settings", "[voice]") {
+    LimiterParams params;
+    params.ceilingDb = -6.0f;
+    params.releaseMs = 5.0f;
+    PeakLimiter limiter;
+    setUpLimiter(limiter, params, 44100.0, 44);
+    std::vector<float> signal(44100);
+    for (size_t i = 0; i < signal.size(); ++i) {
+        // Square wave at full scale with a few +6 dBFS spikes.
+        signal[i] = (i / 50) % 2 == 0 ? 1.0f : -1.0f;
+        if (i % 5000 == 123) signal[i] = 2.0f;
+    }
+    limiter.process(signal.data(), static_cast<int>(signal.size()));
+    float maxAbs = 0.0f;
+    for (const float y : signal) {
+        REQUIRE(std::isfinite(y));
+        maxAbs = std::max(maxAbs, std::abs(y));
+    }
+    CHECK(maxAbs <= dbToGain(-6.0f) + 1e-6f);
+}
+
+TEST_CASE("PeakLimiter is transparent below the ceiling", "[voice]") {
+    PeakLimiter limiter;
+    setUpLimiter(limiter, limiterParams());
+    std::vector<float> input(static_cast<size_t>(kFs));
+    for (size_t i = 0; i < input.size(); ++i) {
+        input[i] = dbToGain(-12.0f) * static_cast<float>(std::sin(2.0 * std::numbers::pi * 440.0 * static_cast<double>(i) / kFs));
+    }
+    std::vector<float> output = input;
+    limiter.process(output.data(), static_cast<int>(output.size()));
+    for (size_t i = 0; i < input.size(); ++i) {
+        const float expected = i >= kLimiterLookahead ? input[i - kLimiterLookahead] : 0.0f;
+        REQUIRE(std::abs(output[i] - expected) < 1e-6f);
+    }
+    CHECK(limiter.gainReductionDb() == Approx(0.0f).margin(1e-6));
+}
+
+TEST_CASE("PeakLimiter off still delays by its lookahead", "[voice]") {
+    PeakLimiter limiter;
+    setUpLimiter(limiter, limiterParams(false));
+    std::vector<float> signal(static_cast<size_t>(kLimiterLookahead) * 3, 0.0f);
+    signal[5] = 2.0f; // far above the ceiling, but the limiter is off
+    limiter.process(signal.data(), static_cast<int>(signal.size()));
+    for (size_t i = 0; i < signal.size(); ++i) {
+        const float expected = i == 5 + kLimiterLookahead ? 2.0f : 0.0f;
+        CHECK(signal[i] == Approx(expected).margin(1e-6));
+    }
+    CHECK(limiter.gainReductionDb() == 0.0f);
+}
+
+TEST_CASE("PeakLimiter delays an impulse by exactly its lookahead", "[voice]") {
+    PeakLimiter limiter;
+    setUpLimiter(limiter, limiterParams());
+    std::vector<float> signal(static_cast<size_t>(kLimiterLookahead) * 3, 0.0f);
+    signal[0] = 0.5f;
+    limiter.process(signal.data(), static_cast<int>(signal.size()));
+    CHECK(signal[kLimiterLookahead] == Approx(0.5f).margin(1e-7));
+    for (size_t i = 0; i < signal.size(); ++i) {
+        if (i != kLimiterLookahead) CHECK(signal[i] == 0.0f);
+    }
+}
+
+TEST_CASE("PeakLimiter recovers after a peak and reports the reduction", "[voice]") {
+    PeakLimiter limiter;
+    setUpLimiter(limiter, limiterParams());
+    std::vector<float> signal(static_cast<size_t>(kFs), 0.1f);
+    signal[1000] = 4.0f;
+    limiter.process(signal.data(), 2000);
+    CHECK(limiter.gainReductionDb() < -10.0f);
+    const int rest = static_cast<int>(signal.size()) - 2000;
+    limiter.process(signal.data() + 2000, rest - 1000);
+    limiter.process(signal.data() + 2000 + rest - 1000, 1000); // the meter covers the last call only
+    CHECK(limiter.gainReductionDb() == Approx(0.0f).margin(0.01));
+    CHECK(signal.back() == Approx(0.1f).margin(1e-4));
+}
