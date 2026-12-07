@@ -698,3 +698,63 @@ TEST_CASE("A saved chain with fixomic Voce comes back with its microphone", "[ui
     REQUIRE(voice != nullptr);
     REQUIRE(voice->currentMicName() == "Microfono finto");
 }
+
+// fixomic Voce's whole state through the config file and the real factory: the preset, an edit and
+// the measures of the configured microphone. At launch the chain is restored first and the microphone
+// told after, so the parameters come from the restored measures.
+TEST_CASE("fixomic Voce's preset, edit and measures survive a relaunch", "[ui][app][voice]") {
+    using fixomic::voice::PresetId;
+    using fixomic::voice::VoiceProcessor;
+    juce::ScopedJuceInitialiser_GUI gui;
+    TempDir tmp;
+    const auto value = [](VoiceProcessor& voice, const char* id) {
+        return voice.parameters().getRawParameterValue(id)->load();
+    };
+    {
+        AppController app{appOptions(tmp.dir)};
+        // Not a real device: the engine stays MicMissing and opens nothing.
+        app.updateConfig([](fixomic::Config& c) {
+            c.inputDeviceUid = "no-such-mic";
+            c.inputDeviceName = "Microfono finto";
+        });
+        REQUIRE(app.addPlugin(VoiceProcessor::description()).isEmpty());
+        auto* voice = dynamic_cast<VoiceProcessor*>(app.plugin(0));
+        REQUIRE(voice != nullptr);
+
+        // The measures Learn would have stored for this microphone (Learn itself would ask the engine
+        // to open the microphone): noise -60, voice -30.
+        const auto state = juce::String(
+            "<FixomicVoce version=\"1\" preset=\"clear-call\"><Measures><Mic uid=\"no-such-mic\" channel=\"0\" "
+            "name=\"Microfono finto\" time=\"1700000000000\" noise=\"-60\" speech=\"-30\" peak=\"-12\" sib=\"-10\" "
+            "sibFrac=\"0\" body=\"0\" mud=\"0\" presence=\"0\" air=\"0\" speechSeconds=\"8\"/></Measures>"
+            "</FixomicVoce>").toStdString();
+        voice->setStateInformation(state.data(), static_cast<int>(state.size()));
+        voice->setPreset(PresetId::warmFull);
+        REQUIRE(voice->currentMeasures().has_value());
+        // One edit, as the editor makes it: a gesture around a value change.
+        auto* presence = voice->parameters().getParameter("eq_presence_db");
+        presence->beginChangeGesture();
+        presence->setValueNotifyingHost(presence->convertTo0to1(5.0f));
+        presence->endChangeGesture();
+        REQUIRE(voice->isModified());
+        REQUIRE(app.saveNow());
+    }
+
+    // No restoreFactory: the catalog's factory loads fixomic Voce from its description.
+    AppController next{appOptions(tmp.dir)};
+    REQUIRE(next.slots().size() == 1);
+    auto* voice = dynamic_cast<VoiceProcessor*>(next.plugin(0));
+    REQUIRE(voice != nullptr);
+    CHECK(voice->preset() == PresetId::warmFull);
+    CHECK(voice->isModified());
+    CHECK(next.slots()[0].summary == utf8("Calda e piena (modificato)"));
+    const auto measures = voice->currentMeasures();
+    REQUIRE(measures.has_value());
+    CHECK(measures->noiseDb == -60.0f);
+    CHECK(measures->speechDb == -30.0f);
+    // The gate opens where the measures put it for this preset (-49.5), not at the preset's -45.
+    const auto expected = fixomic::voice::computeSettings(PresetId::warmFull, &*measures, std::nullopt);
+    REQUIRE(expected.gate.openDb < -49.0f);
+    CHECK(std::abs(value(*voice, "gate_open_db") - expected.gate.openDb) < 0.06f);
+    CHECK(std::abs(value(*voice, "eq_presence_db") - 5.0f) < 0.06f);
+}
