@@ -1,0 +1,625 @@
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <juce_audio_processors/juce_audio_processors.h>
+
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <thread>
+#include <vector>
+
+#include "dsp/PluginChain.h"
+#include "support/AllocCounter.h"
+#include "voice/VoiceProcessor.h"
+
+using Catch::Approx;
+using namespace fixomic::voice;
+
+namespace {
+
+constexpr int kBlock = 512;
+
+std::unique_ptr<VoiceProcessor> makeProcessor(double sampleRate = 48000.0, int block = kBlock) {
+    auto p = std::make_unique<VoiceProcessor>();
+    p->setPlayConfigDetails(1, 1, sampleRate, block);
+    p->prepareToPlay(sampleRate, block);
+    return p;
+}
+
+float param(VoiceProcessor& p, const char* id) {
+    return p.parameters().getRawParameterValue(id)->load();
+}
+
+// What the editor does: a gesture around a value change.
+void userSet(VoiceProcessor& p, const char* id, float value) {
+    auto* parameter = p.parameters().getParameter(id);
+    REQUIRE(parameter != nullptr);
+    parameter->beginChangeGesture();
+    parameter->setValueNotifyingHost(parameter->convertTo0to1(value));
+    parameter->endChangeGesture();
+}
+
+void load(VoiceProcessor& p, const juce::String& xml) {
+    const auto utf8 = xml.toStdString();
+    p.setStateInformation(utf8.data(), static_cast<int>(utf8.size()));
+}
+
+juce::String saved(VoiceProcessor& p) {
+    juce::MemoryBlock block;
+    p.getStateInformation(block);
+    return block.toString();
+}
+
+// A <Mic> entry; noise -60 / speech -30 unless given.
+juce::String micXml(const juce::String& uid, const juce::String& name, float noise = -60.0f, float speech = -30.0f,
+                    float presenceDev = 0.0f, const juce::String& volume = {}) {
+    return "<Mic uid=\"" + uid + "\" channel=\"0\" name=\"" + name + "\" time=\"1700000000000\" noise=\"" +
+           juce::String(noise) + "\" speech=\"" + juce::String(speech) + "\" peak=\"-12\" sib=\"-10\" sibFrac=\"0\"" +
+           " body=\"0\" mud=\"0\" presence=\"" + juce::String(presenceDev) + "\" air=\"0\" speechSeconds=\"8\"" +
+           (volume.isEmpty() ? juce::String() : " volumeDb=\"" + volume + "\"") + "/>";
+}
+
+juce::String stateXml(const juce::String& body, const juce::String& preset = "clear-call", int version = 1) {
+    return "<FixomicVoce version=\"" + juce::String(version) + "\" preset=\"" + preset + "\">" + body +
+           "</FixomicVoce>";
+}
+
+void process(VoiceProcessor& p, juce::AudioBuffer<float>& buffer) {
+    juce::MidiBuffer midi;
+    p.processBlock(buffer, midi);
+}
+
+void switchEverythingOff(VoiceProcessor& p) {
+    for (const char* id : {"gate_on", "eq_on", "comp_on", "ess_on", "lim_on"}) userSet(p, id, 0.0f);
+}
+
+} // namespace
+
+TEST_CASE("VoiceProcessor describes itself as fixomic Voce", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto d = VoiceProcessor::description();
+    CHECK(d.name == "fixomic Voce");
+    CHECK(d.manufacturerName == "fixomic");
+    CHECK(d.pluginFormatName == "fixomic");
+    CHECK(d.fileOrIdentifier == "fixomic:voce");
+    CHECK(d.category == "Fx");
+    CHECK(d.numInputChannels == 1);
+    CHECK(d.numOutputChannels == 1);
+    CHECK_FALSE(d.isInstrument);
+    CHECK(d.uniqueId == 0x66786d76);
+    CHECK(d.version == "1.0");
+    CHECK(VoiceProcessor::isVoice(d));
+
+    auto other = d;
+    other.fileOrIdentifier = "fixomic:other";
+    CHECK_FALSE(VoiceProcessor::isVoice(other));
+    other = d;
+    other.pluginFormatName = "AudioUnit";
+    CHECK_FALSE(VoiceProcessor::isVoice(other));
+
+    VoiceProcessor p;
+    juce::PluginDescription fromInstance;
+    p.fillInPluginDescription(fromInstance);
+    CHECK(VoiceProcessor::isVoice(fromInstance));
+    CHECK(p.getName() == "fixomic Voce");
+    CHECK_FALSE(p.acceptsMidi());
+    CHECK_FALSE(p.producesMidi());
+    CHECK(p.getTailLengthSeconds() == 0.0);
+    CHECK(p.getNumPrograms() == 1);
+    CHECK(p.hasEditor());
+}
+
+TEST_CASE("VoiceProcessor creates its editor through the factory when there is one", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    VoiceProcessor p;
+    std::unique_ptr<juce::AudioProcessorEditor> generic(p.createEditor());
+    REQUIRE(generic != nullptr);
+    CHECK(dynamic_cast<juce::GenericAudioProcessorEditor*>(generic.get()) != nullptr);
+    generic.reset();
+
+    static int factoryCalls = 0;
+    factoryCalls = 0;
+    VoiceProcessor::setEditorFactory([](VoiceProcessor& processor) -> juce::AudioProcessorEditor* {
+        ++factoryCalls;
+        return new juce::GenericAudioProcessorEditor(processor);
+    });
+    std::unique_ptr<juce::AudioProcessorEditor> made(p.createEditor());
+    VoiceProcessor::setEditorFactory(nullptr);
+    CHECK(made != nullptr);
+    CHECK(factoryCalls == 1);
+}
+
+TEST_CASE("VoiceProcessor reports 144 samples of latency at 48 kHz", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor(48000.0);
+    CHECK(p->getLatencySamples() == 144);
+    // the same with every module switched off
+    switchEverythingOff(*p);
+    CHECK(p->getLatencySamples() == 144);
+
+    auto q = makeProcessor(44100.0);
+    CHECK(q->getLatencySamples() == 132); // 88 + 44
+}
+
+TEST_CASE("VoiceProcessor is mono only", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    VoiceProcessor p;
+    juce::AudioProcessor::BusesLayout stereo;
+    stereo.inputBuses.add(juce::AudioChannelSet::stereo());
+    stereo.outputBuses.add(juce::AudioChannelSet::stereo());
+    juce::AudioProcessor::BusesLayout mono;
+    mono.inputBuses.add(juce::AudioChannelSet::mono());
+    mono.outputBuses.add(juce::AudioChannelSet::mono());
+    juce::AudioProcessor::BusesLayout monoToStereo;
+    monoToStereo.inputBuses.add(juce::AudioChannelSet::mono());
+    monoToStereo.outputBuses.add(juce::AudioChannelSet::stereo());
+
+    CHECK_FALSE(p.setBusesLayout(stereo));
+    CHECK_FALSE(p.setBusesLayout(monoToStereo));
+    CHECK(p.setBusesLayout(mono));
+    CHECK(p.getTotalNumInputChannels() == 1);
+    CHECK(p.getTotalNumOutputChannels() == 1);
+
+    SECTION("in a PluginChain it takes a mono slot") {
+        fixomic::PluginChain chain;
+        chain.prepare(48000.0, kBlock);
+        chain.add(std::make_unique<VoiceProcessor>());
+        const auto slots = chain.slots();
+        REQUIRE(slots.size() == 1);
+        CHECK(slots[0].name == "fixomic Voce");
+        CHECK(slots[0].latencySamples == 144);
+        REQUIRE(chain.pluginAt(0) != nullptr);
+        CHECK(chain.pluginAt(0)->getTotalNumInputChannels() == 1);
+
+        // A stereo block comes out with both channels equal (channel 0 processed, copied to 1).
+        juce::AudioBuffer<float> stereoBlock(2, kBlock);
+        for (int i = 0; i < kBlock; ++i) {
+            stereoBlock.setSample(0, i, 0.3f * std::sin(0.05f * static_cast<float>(i)));
+            stereoBlock.setSample(1, i, 0.9f); // ignored by a mono slot
+        }
+        juce::MidiBuffer midi;
+        chain.process(stereoBlock, midi);
+        for (int i = 0; i < kBlock; ++i) CHECK(stereoBlock.getSample(0, i) == stereoBlock.getSample(1, i));
+    }
+}
+
+TEST_CASE("VoiceProcessor delays an impulse by its latency with neutral settings", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    struct Rate {
+        double fs;
+        int latency;
+    };
+    for (const Rate rate : {Rate{48000.0, 144}, Rate{44100.0, 132}}) {
+        auto p = makeProcessor(rate.fs);
+        switchEverythingOff(*p);
+        juce::AudioBuffer<float> buffer(1, kBlock);
+        buffer.clear();
+        buffer.setSample(0, 0, 1.0f);
+        process(*p, buffer);
+        INFO("fs " << rate.fs);
+        for (int i = 0; i < kBlock; ++i) {
+            if (i == rate.latency) {
+                CHECK(buffer.getSample(0, i) == Approx(1.0f).margin(1e-4));
+            } else {
+                CHECK(std::abs(buffer.getSample(0, i)) <= 1e-4f);
+            }
+        }
+    }
+}
+
+TEST_CASE("VoiceProcessor does not allocate while processing", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    p->setPreset(PresetId::clearCall);
+
+    juce::AudioBuffer<float> buffer(1, 256);
+    juce::MidiBuffer midi;
+    juce::Random random(7);
+    const auto run = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            const float voice = 0.3f * std::sin(0.07f * static_cast<float>(i));
+            buffer.setSample(0, i, voice + 0.02f * random.nextFloat());
+        }
+        juce::AudioBuffer<float> view(buffer.getArrayOfWritePointers(), 1, n);
+        fixomic::test::startCountingAllocations();
+        p->processBlock(view, midi);
+        const int allocations = fixomic::test::stopCountingAllocations();
+        CHECK(allocations == 0);
+    };
+
+    for (int round = 0; round < 4; ++round) {
+        for (const int n : {64, 128, 256, 1, 1, 64}) run(n);
+        // between the rounds: a preset change, then a parameter that moves (outside the count)
+        p->setPreset(round % 2 == 0 ? PresetId::warmFull : PresetId::noisyRoom);
+        run(128);
+        userSet(*p, "eq_presence_db", round % 2 == 0 ? 5.0f : -3.0f);
+        run(64);
+        userSet(*p, "comp_ratio", 2.0f + static_cast<float>(round));
+        userSet(*p, "gate_on", round % 2 == 0 ? 0.0f : 1.0f);
+        run(1);
+        run(256);
+    }
+}
+
+TEST_CASE("VoiceProcessor output stays finite and under the ceiling", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const float ceiling = dbToGain(-1.0f) + 1e-6f;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+
+    enum class Signal { square0dB, peaksPlus6dB, silence, junk };
+    for (PresetId preset : {PresetId::clearCall, PresetId::warmFull, PresetId::noisyRoom, PresetId::natural}) {
+        for (Signal signal : {Signal::square0dB, Signal::peaksPlus6dB, Signal::silence, Signal::junk}) {
+            for (const int block : {1, 64, 480, kBlock, 2000}) {
+                auto p = makeProcessor();
+                p->setPreset(preset);
+                juce::AudioBuffer<float> buffer(1, block);
+                const int total = 24000; // half a second
+                float worst = 0.0f;
+                bool allFinite = true;
+                for (int done = 0; done < total; done += block) {
+                    for (int i = 0; i < block; ++i) {
+                        const int t = done + i;
+                        float x = 0.0f;
+                        switch (signal) {
+                            case Signal::square0dB: x = (t / 50) % 2 == 0 ? 1.0f : -1.0f; break;
+                            case Signal::peaksPlus6dB:
+                                x = t % 997 == 0 ? 2.0f : (t % 1999 == 0 ? -2.0f : 0.05f * std::sin(0.1f * static_cast<float>(t)));
+                                break;
+                            case Signal::silence: x = 0.0f; break;
+                            case Signal::junk: x = t % 211 == 0 ? nan : (t % 307 == 0 ? inf : (t % 401 == 0 ? -inf : 1.5f)); break;
+                        }
+                        buffer.setSample(0, i, x);
+                    }
+                    process(*p, buffer);
+                    for (int i = 0; i < block; ++i) {
+                        const float y = buffer.getSample(0, i);
+                        if (!std::isfinite(y)) allFinite = false;
+                        else worst = std::max(worst, std::abs(y));
+                    }
+                }
+                INFO(presetKey(preset).toStdString() << " signal " << static_cast<int>(signal) << " block " << block);
+                CHECK(allFinite);
+                CHECK(worst <= ceiling);
+            }
+        }
+    }
+}
+
+TEST_CASE("VoiceProcessor handles blocks larger than the prepared size like smaller ones", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    constexpr int total = 4096;
+    std::vector<float> input(total);
+    for (int i = 0; i < total; ++i) input[static_cast<size_t>(i)] = 0.4f * std::sin(0.03f * static_cast<float>(i)) * (i % 700 < 400 ? 1.0f : 0.05f);
+
+    const auto render = [&](int block) {
+        auto p = makeProcessor(48000.0, kBlock); // prepared for 512 whatever the block
+        std::vector<float> out(total);
+        juce::AudioBuffer<float> buffer(1, block);
+        for (int done = 0; done < total; done += block) {
+            for (int i = 0; i < block; ++i) buffer.setSample(0, i, input[static_cast<size_t>(done + i)]);
+            process(*p, buffer);
+            for (int i = 0; i < block; ++i) out[static_cast<size_t>(done + i)] = buffer.getSample(0, i);
+        }
+        return out;
+    };
+    const auto small = render(256);
+    const auto large = render(2048); // four times the prepared size
+    for (int i = 0; i < total; ++i) CHECK(large[static_cast<size_t>(i)] == Approx(small[static_cast<size_t>(i)]).margin(1e-5));
+}
+
+TEST_CASE("VoiceProcessor copies channel 0 to any extra channel and updates its meters", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    juce::AudioBuffer<float> buffer(2, kBlock);
+    for (int i = 0; i < kBlock; ++i) {
+        buffer.setSample(0, i, 0.5f * std::sin(0.2f * static_cast<float>(i)));
+        buffer.setSample(1, i, 0.8f);
+    }
+    process(*p, buffer);
+    for (int i = 0; i < kBlock; ++i) CHECK(buffer.getSample(1, i) == buffer.getSample(0, i));
+
+    const auto m = p->meters();
+    CHECK(m.inputDb == Approx(-6.0f).margin(0.1)); // peak 0.5
+    CHECK(m.outputDb <= 0.0f);
+    CHECK(m.outputDb > -200.0f);
+    CHECK(m.gateDb <= 0.0f);
+    CHECK(m.compDb <= 0.0f);
+    CHECK(m.essDb <= 0.0f);
+    CHECK(m.limDb <= 0.0f);
+
+    buffer.clear();
+    process(*p, buffer);
+    CHECK(p->meters().inputDb <= -100.0f);
+
+    juce::AudioBuffer<float> empty(1, 0);
+    process(*p, empty); // a zero-length block (VST3 parameter flush) is harmless
+}
+
+TEST_CASE("Parameters follow the spec table and start at the Chiara in chiamata preset", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    VoiceProcessor p;
+    const auto expected = computeSettings(PresetId::clearCall, nullptr, std::nullopt);
+    for (const auto& spec : paramSpecs()) {
+        INFO(spec.id);
+        auto* parameter = p.parameters().getParameter(spec.id);
+        REQUIRE(parameter != nullptr);
+        CHECK(parameter->getName(64) == spec.name);
+        if (spec.isBool) {
+            CHECK(dynamic_cast<juce::AudioParameterBool*>(parameter) != nullptr);
+        } else {
+            CHECK(dynamic_cast<juce::AudioParameterFloat*>(parameter) != nullptr);
+            CHECK(parameter->convertFrom0to1(0.0f) == Approx(spec.min));
+            CHECK(parameter->convertFrom0to1(1.0f) == Approx(spec.max));
+        }
+        CHECK(param(p, spec.id) == Approx(getValue(expected, spec.id)).margin(spec.step));
+    }
+    CHECK(p.getParameters().size() == static_cast<int>(paramSpecs().size()));
+    CHECK(p.preset() == PresetId::clearCall);
+    CHECK_FALSE(p.isModified());
+}
+
+TEST_CASE("Preset and overrides round-trip through the state", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto a = makeProcessor();
+    a->setPreset(PresetId::warmFull);
+    const float computed = computeSettings(PresetId::warmFull, nullptr, std::nullopt).eq.presenceDb;
+    userSet(*a, "eq_presence_db", computed + 1.5f);
+    REQUIRE(a->isModified());
+
+    const auto xmlText = saved(*a);
+    const auto xml = juce::parseXML(xmlText);
+    REQUIRE(xml != nullptr);
+    CHECK(xml->hasTagName("FixomicVoce"));
+    CHECK(xml->getIntAttribute("version") == 1);
+    CHECK(xml->getStringAttribute("preset") == "warm-full");
+    // only the preset, the offsets and the measures are saved, never the parameter values
+    for (auto* child : xml->getChildIterator()) CHECK((child->hasTagName("Overrides") || child->hasTagName("Measures")));
+    CHECK_FALSE(xmlText.contains("PARAM"));
+    CHECK_FALSE(xmlText.contains("eq_air_db"));
+
+    VoiceProcessor b;
+    juce::MemoryBlock block;
+    a->getStateInformation(block);
+    b.setStateInformation(block.getData(), static_cast<int>(block.getSize()));
+    CHECK(b.preset() == PresetId::warmFull);
+    CHECK(b.isModified());
+    CHECK(param(b, "eq_presence_db") == Approx(computed + 1.5f).margin(0.06));
+    // an untouched parameter is the preset's
+    CHECK(param(b, "eq_air_db") == Approx(computeSettings(PresetId::warmFull, nullptr, std::nullopt).eq.airDb).margin(0.06));
+
+    SECTION("the offsets saved are the user's, a bool included") {
+        userSet(*a, "ess_on", 0.0f);
+        const auto parsed = juce::parseXML(saved(*a));
+        REQUIRE(parsed != nullptr);
+        const auto* overrides = parsed->getChildByName("Overrides");
+        REQUIRE(overrides != nullptr);
+        std::map<juce::String, double> seen;
+        for (auto* o : overrides->getChildIterator()) seen[o->getStringAttribute("id")] = o->getDoubleAttribute("d");
+        CHECK(seen.size() == 2);
+        CHECK(seen["eq_presence_db"] == Approx(1.5).margin(0.06));
+        CHECK(seen["ess_on"] == Approx(-1.0));
+    }
+}
+
+TEST_CASE("An edit that lands back on the computed value is not an offset", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    VoiceProcessor p;
+    const float base = computeSettings(PresetId::clearCall, nullptr, std::nullopt).eq.presenceDb;
+    userSet(p, "eq_presence_db", base + 2.0f);
+    CHECK(p.isModified());
+    userSet(p, "eq_presence_db", base);
+    CHECK_FALSE(p.isModified());
+}
+
+TEST_CASE("A user edit made off the message thread is recorded, not recomputed", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    VoiceProcessor p;
+    std::thread worker([&] {
+        auto* parameter = p.parameters().getParameter("eq_presence_db");
+        parameter->setValueNotifyingHost(parameter->convertTo0to1(6.0f));
+    });
+    worker.join();
+    CHECK(p.isModified());
+    CHECK(param(p, "eq_presence_db") == Approx(6.0f).margin(0.06));
+}
+
+TEST_CASE("Measures are per microphone and overrides survive a switch", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    VoiceProcessor p;
+    const MicKey a{"mic-a", 0};
+    const MicKey b{"mic-b", 0};
+    load(p, stateXml("<Measures>" + micXml("mic-a", "Mic A", -60.0f, -30.0f, 2.0f) + "</Measures>" +
+                     "<Overrides><O id=\"eq_presence_db\" d=\"1.5\"/></Overrides>"));
+    CHECK(p.isModified());
+    CHECK(p.currentMeasures() == nullptr); // no microphone yet
+
+    p.setMicrophone(a, "Mic A", std::nullopt);
+    REQUIRE(p.currentMeasures() != nullptr);
+    CHECK(p.currentMeasures()->noiseDb == Approx(-60.0f));
+    CHECK(p.currentMicName() == "Mic A");
+    CHECK(param(p, "gate_open_db") == Approx(-48.0f).margin(0.06)); // -60 + 0.4 * 30
+    // presence: 2.5 - 0.5 * 2 = 1.5, plus the user's 1.5
+    CHECK(param(p, "eq_presence_db") == Approx(3.0f).margin(0.06));
+
+    p.setMicrophone(b, "Mic B", std::nullopt);
+    CHECK(p.currentMeasures() == nullptr);
+    CHECK(p.currentMicName() == "Mic B");
+    CHECK(param(p, "gate_open_db") == Approx(-45.0f).margin(0.06)); // the preset's absolute value
+    CHECK(param(p, "eq_presence_db") == Approx(4.0f).margin(0.06)); // 2.5 + 1.5
+    CHECK(p.isModified());
+
+    p.setMicrophone(a, "Mic A", std::nullopt);
+    CHECK(param(p, "gate_open_db") == Approx(-48.0f).margin(0.06));
+    CHECK(param(p, "eq_presence_db") == Approx(3.0f).margin(0.06));
+    CHECK(p.isModified());
+
+    SECTION("a channel is part of the key") {
+        p.setMicrophone(MicKey{"mic-a", 1}, "Mic A (2)", std::nullopt);
+        CHECK(p.currentMeasures() == nullptr);
+    }
+    SECTION("the measures are saved and come back") {
+        VoiceProcessor q;
+        load(q, saved(p));
+        q.setMicrophone(a, "Mic A", std::nullopt);
+        REQUIRE(q.currentMeasures() != nullptr);
+        CHECK(q.currentMeasures()->presenceDevDb == Approx(2.0f));
+        CHECK(q.currentMeasures()->speechSeconds == Approx(8.0f));
+        CHECK(q.currentMeasures()->when.toMilliseconds() == 1700000000000LL);
+        CHECK_FALSE(q.currentMeasures()->inputVolumeDb.has_value());
+        CHECK(param(q, "gate_open_db") == Approx(-48.0f).margin(0.06));
+    }
+}
+
+TEST_CASE("setMicrophone recomputes only for another microphone or a volume change over 0.5 dB", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    VoiceProcessor p;
+    const MicKey a{"mic-a", 0};
+    load(p, stateXml("<Measures>" + micXml("mic-a", "Mic A", -57.0f, -27.0f, 0.0f, "-10") + "</Measures>"));
+
+    p.setMicrophone(a, "Mic A", -10.0f);
+    CHECK(param(p, "gate_open_db") == Approx(-45.0f).margin(0.06)); // -57 + 0.4 * 30
+    CHECK(p.currentMeasures()->inputVolumeDb.value() == Approx(-10.0f));
+
+    p.setMicrophone(a, "Mic A", -10.0f); // idempotent
+    p.setMicrophone(a, "Mic A", -9.7f);  // 0.3 dB: not worth a recompute
+    CHECK(param(p, "gate_open_db") == Approx(-45.0f).margin(0.06));
+    p.setMicrophone(a, "Mic A", -7.0f); // the microphone is 3 dB hotter: the levels move up
+    CHECK(param(p, "gate_open_db") == Approx(-42.0f).margin(0.06));
+    p.setMicrophone(a, "Mic A", std::nullopt); // the volume is no longer known
+    CHECK(param(p, "gate_open_db") == Approx(-45.0f).margin(0.06));
+    p.setMicrophone(a, "Mic A", -10.0f);
+    CHECK(param(p, "gate_open_db") == Approx(-45.0f).margin(0.06));
+    p.setMicrophone(a, "Mic A", std::numeric_limits<float>::quiet_NaN()); // not a volume
+    CHECK(param(p, "gate_open_db") == Approx(-45.0f).margin(0.06));
+    CHECK_FALSE(p.isModified()); // recomputing never records an offset
+}
+
+TEST_CASE("A corrupt or future state falls back safely", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+
+    SECTION("not XML, empty, wrong root") {
+        for (const char* text : {"this is not xml", "<FixomicVoce", "", "<Other version=\"1\" preset=\"warm-full\"/>",
+                                 "\xff\xfe\x01\x02"}) {
+            VoiceProcessor p;
+            p.setPreset(PresetId::natural);
+            userSet(p, "eq_air_db", 3.0f);
+            CHECK_NOTHROW(p.setStateInformation(text, static_cast<int>(std::strlen(text))));
+            CHECK(p.preset() == PresetId::clearCall);
+            CHECK_FALSE(p.isModified());
+            CHECK(p.currentMeasures() == nullptr);
+        }
+        VoiceProcessor p;
+        CHECK_NOTHROW(p.setStateInformation(nullptr, 0));
+        CHECK_NOTHROW(p.setStateInformation("x", -5));
+        CHECK(p.preset() == PresetId::clearCall);
+    }
+    SECTION("an unknown preset") {
+        VoiceProcessor p;
+        load(p, stateXml("", "boh"));
+        CHECK(p.preset() == PresetId::clearCall);
+        CHECK_FALSE(p.isModified());
+    }
+    SECTION("non-finite numbers drop the entry that has them") {
+        VoiceProcessor p;
+        auto bad = micXml("mic-a", "Mic A");
+        bad = bad.replace("noise=\"", "noise=\"nan\" was=\"");
+        const auto good = micXml("mic-b", "Mic B");
+        const auto infVolume = micXml("mic-c", "Mic C", -60.0f, -30.0f, 0.0f, "inf");
+        load(p, stateXml("<Measures>" + bad + good + infVolume + "</Measures>" +
+                         "<Overrides><O id=\"eq_air_db\" d=\"nan\"/><O id=\"eq_body_db\" d=\"inf\"/>"
+                         "<O id=\"eq_mud_db\" d=\"-inf\"/><O id=\"eq_presence_db\" d=\"abc\"/></Overrides>"));
+        CHECK_FALSE(p.isModified());
+        p.setMicrophone(MicKey{"mic-a", 0}, "Mic A", std::nullopt);
+        CHECK(p.currentMeasures() == nullptr);
+        CHECK(param(p, "gate_open_db") == Approx(-45.0f).margin(0.06));
+        p.setMicrophone(MicKey{"mic-c", 0}, "Mic C", std::nullopt);
+        CHECK(p.currentMeasures() == nullptr);
+        p.setMicrophone(MicKey{"mic-b", 0}, "Mic B", std::nullopt);
+        CHECK(p.currentMeasures() != nullptr); // the good entry stays
+        for (const auto& spec : paramSpecs()) CHECK(std::isfinite(param(p, spec.id)));
+    }
+    SECTION("a missing measure field drops the entry") {
+        VoiceProcessor p;
+        load(p, stateXml("<Measures>" + micXml("mic-a", "Mic A").replace(" speech=\"", " speechX=\"") + "</Measures>"));
+        p.setMicrophone(MicKey{"mic-a", 0}, "Mic A", std::nullopt);
+        CHECK(p.currentMeasures() == nullptr);
+    }
+    SECTION("a future version with unknown children keeps what it understands") {
+        VoiceProcessor p;
+        load(p, stateXml("<Mystery a=\"1\"><Deeper/></Mystery>"
+                         "<Overrides extra=\"x\"><O id=\"eq_presence_db\" d=\"1\" more=\"y\"/>"
+                         "<O id=\"no_such_param\" d=\"1\"/><O d=\"1\"/><Other/></Overrides>"
+                         "<Measures>" + micXml("mic-a", "Mic A") + "<Strange/></Measures>",
+                         "warm-full", 2));
+        CHECK(p.preset() == PresetId::warmFull);
+        CHECK(p.isModified());
+        CHECK(param(p, "eq_presence_db") ==
+              Approx(computeSettings(PresetId::warmFull, nullptr, std::nullopt).eq.presenceDb + 1.0f).margin(0.06));
+        p.setMicrophone(MicKey{"mic-a", 0}, "Mic A", std::nullopt);
+        CHECK(p.currentMeasures() != nullptr);
+        // saved again, it is a version 1 state
+        const auto xml = juce::parseXML(saved(p));
+        REQUIRE(xml != nullptr);
+        CHECK(xml->getIntAttribute("version") == 1);
+    }
+    SECTION("an override pushing a parameter out of range is clamped, not trusted") {
+        VoiceProcessor p;
+        load(p, stateXml("<Overrides><O id=\"eq_presence_db\" d=\"1e30\"/><O id=\"gate_on\" d=\"7\"/></Overrides>"));
+        CHECK(param(p, "eq_presence_db") == Approx(12.0f));
+        CHECK(param(p, "gate_on") == Approx(1.0f));
+    }
+    SECTION("a state loaded twice replaces the first") {
+        VoiceProcessor p;
+        load(p, stateXml("<Overrides><O id=\"eq_presence_db\" d=\"1\"/></Overrides>", "natural"));
+        load(p, stateXml("", "noisy-room"));
+        CHECK(p.preset() == PresetId::noisyRoom);
+        CHECK_FALSE(p.isModified());
+    }
+}
+
+TEST_CASE("Choosing a preset clears the modified flag", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    VoiceProcessor p;
+    CHECK(p.chainSummary() == juce::String::fromUTF8("Chiara in chiamata"));
+    userSet(p, "eq_presence_db", 7.0f);
+    CHECK(p.isModified());
+    CHECK(p.chainSummary() == juce::String::fromUTF8("Chiara in chiamata (modificato)"));
+
+    p.setPreset(PresetId::natural);
+    CHECK_FALSE(p.isModified());
+    CHECK(p.preset() == PresetId::natural);
+    CHECK(p.chainSummary() == juce::String::fromUTF8("Naturale"));
+    const auto natural = computeSettings(PresetId::natural, nullptr, std::nullopt);
+    for (const auto& spec : paramSpecs()) {
+        INFO(spec.id);
+        CHECK(param(p, spec.id) == Approx(getValue(natural, spec.id)).margin(spec.step));
+    }
+
+    // choosing the same preset again also drops the edits
+    userSet(p, "comp_ratio", 8.0f);
+    CHECK(p.isModified());
+    p.setPreset(PresetId::natural);
+    CHECK_FALSE(p.isModified());
+    CHECK(param(p, "comp_ratio") == Approx(natural.comp.ratio).margin(0.06));
+}
+
+TEST_CASE("The processor follows a parameter the user moves", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    userSet(*p, "gate_on", 0.0f);
+    userSet(*p, "eq_on", 0.0f);
+    userSet(*p, "comp_on", 1.0f);
+    userSet(*p, "comp_makeup_db", 12.0f);
+    userSet(*p, "comp_threshold_db", 0.0f); // nothing to compress: only the makeup acts
+    userSet(*p, "ess_on", 0.0f);
+    userSet(*p, "lim_on", 0.0f);
+
+    juce::AudioBuffer<float> buffer(1, 4 * kBlock);
+    for (int i = 0; i < buffer.getNumSamples(); ++i) buffer.setSample(0, i, 0.05f * std::sin(0.1f * static_cast<float>(i)));
+    process(*p, buffer);
+    float peak = 0.0f;
+    for (int i = 3 * kBlock; i < 4 * kBlock; ++i) peak = std::max(peak, std::abs(buffer.getSample(0, i)));
+    CHECK(peak == Approx(0.05f * dbToGain(12.0f)).epsilon(0.05)); // +12 dB
+}
