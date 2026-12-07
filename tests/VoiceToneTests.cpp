@@ -138,6 +138,78 @@ TEST_CASE("Equalizer changes do not click", "[voice]") {
     CHECK(rms(output, 40000, 48000) / rms(steady, 40000, 48000) == Approx(1.0).margin(0.01));
 }
 
+TEST_CASE("Equalizer smooths a parameter step with a 20 ms time constant", "[voice]") {
+    EqParams flat = flatEq();
+    EqParams loud = flat;
+    loud.presenceDb = 12.0f;
+    auto eq = makeEqualizer(flat);
+    const int total = 24000; // 500 ms
+    const auto input = sine(3500.0, 0.1f, total);
+    auto output = input;
+    std::vector<float> warm(output.begin(), output.begin() + 4800);
+    run(eq, warm);
+    eq.setParams(loud);
+    std::vector<float> rest(output.begin() + 4800, output.end());
+    run(eq, rest, 37);
+    std::copy(warm.begin(), warm.end(), output.begin());
+    std::copy(rest.begin(), rest.end(), output.begin() + 4800);
+
+    // Gain of the 3.5 kHz tone over a 4 ms window starting `ms` after the step.
+    auto gainAt = [&](double ms) {
+        const size_t from = 4800 + static_cast<size_t>(ms * kFs / 1000.0);
+        const size_t to = from + 192;
+        return 20.0 * std::log10(rms(output, from, to) / rms(input, from, to));
+    };
+    // One time constant in (20 ms) a one-pole has covered 63 % of the 12 dB: between 30 % and 85 %.
+    CHECK(gainAt(18.0) > 0.30 * 12.0);
+    CHECK(gainAt(18.0) < 0.85 * 12.0);
+    // Still on its way at 5 ms, and in at 300 ms.
+    CHECK(gainAt(3.0) < 0.30 * 12.0);
+    CHECK(gainAt(300.0) == Approx(12.0).margin(0.3));
+}
+
+TEST_CASE("Equalizer is at rest once converged", "[voice]") {
+    EqParams flat = flatEq();
+    EqParams loud = flat;
+    loud.presenceDb = 6.0f;
+    loud.bodyDb = -3.0f;
+    const auto input = sine(3500.0, 0.1f, 96000);
+
+    // Settled after a change versus started at the same target: the smoothed values must have
+    // snapped to the target exactly (a leftover 0.001 dB would show at about 1e-5).
+    auto moved = makeEqualizer(flat);
+    auto warm = input;
+    warm.resize(24000);
+    std::vector<float> first(warm.begin(), warm.begin() + 48);
+    run(moved, first); // leave the fresh state, where parameters snap
+    moved.setParams(loud);
+    std::copy(first.begin(), first.end(), warm.begin());
+    std::vector<float> second(warm.begin() + 48, warm.end());
+    run(moved, second); // 500 ms, long past convergence
+    auto fresh = makeEqualizer(loud);
+    std::vector<float> tail(input.begin() + 24000, input.end());
+    auto tailFresh = tail;
+    std::vector<float> prime(input.begin(), input.begin() + 24000);
+    run(fresh, prime);
+    run(moved, tail);
+    run(fresh, tailFresh);
+    float maxDiff = 0.0f;
+    for (size_t i = 0; i < tail.size(); ++i) maxDiff = std::max(maxDiff, std::abs(tail[i] - tailFresh[i]));
+    CHECK(maxDiff < 1e-6f);
+
+    // Repeating identical setParams() calls must not disturb a converged equalizer at all.
+    auto plain = makeEqualizer(loud);
+    auto repeated = makeEqualizer(loud);
+    auto a = input;
+    auto b = input;
+    run(plain, a);
+    for (size_t i = 0; i < b.size(); i += kBlock) {
+        repeated.setParams(loud);
+        repeated.process(b.data() + i, kBlock);
+    }
+    CHECK(a == b);
+}
+
 TEST_CASE("Equalizer starts at its target and converges to later changes", "[voice]") {
     // Parameters set before the first sample: no ramp.
     EqParams params = flatEq();
