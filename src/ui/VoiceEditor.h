@@ -40,14 +40,19 @@ juce::String voiceStatusText(const std::optional<voice::Measures>&, const juce::
 //     failed "Riprova" / "Chiudi" over the reason, in the problem ink;
 //   the five modules in a column, each with its switch, its main controls (spec section 5) and an
 //     indicator (gate open or closed, the gain reduction of the compressor, de-esser and peak
-//     protection; none for the EQ);
-//   "Avanzate", closed at first: every other parameter, grouped by module.
-// Parameters go through APVTS attachments, so a move is the user's offset (VoiceProcessor's
-// listener). The width is fixed; the height follows the content up to the display's (then the
-// content scrolls, without a scrollbar, as the panel does). One 30 Hz timer reads the meters and
-// the Learn state, only while the editor is on screen. It never calls into the modules (audio
-// thread only) and holds no lock the audio thread takes. Message thread only.
-class VoiceEditor final : public juce::AudioProcessorEditor, private juce::Timer {
+//     protection; none for the EQ); every reduction reads as a positive amount growing to the right
+//     (the gate's range, a gain of -80..-3 dB, as 3..80 dB);
+//   "Avanzate", closed at first: every other parameter, grouped by module; opening it scrolls it in.
+// Parameters go through attachments with gestures, so a move is the user's offset (VoiceProcessor's
+// listener). The width is fixed; the height follows the content down to the bottom of the display
+// the window is on, then the content scrolls with a scrollbar (keyboard focus scrolls into view).
+// One 30 Hz timer reads the meters and the Learn state, only while the editor is on screen. It never
+// calls into the modules (audio thread only) and holds no lock the audio thread takes. Message
+// thread only.
+class VoiceEditor final : public juce::AudioProcessorEditor,
+                          public juce::FocusChangeListener,   // keyboard focus scrolls into view
+                          private juce::ComponentListener,
+                          private juce::Timer {
 public:
     static constexpr int kWidth = 420;
     static constexpr int kRefreshHz = 30;
@@ -59,9 +64,12 @@ public:
     // area changes. Public for tests and snapshots (the timer runs only on screen).
     void refresh();
 
-    // The tallest the editor makes itself (the window adds its title bar); the content scrolls
-    // beyond. Set from the display under the mouse at construction (the one the panel is on).
+    // The tallest the editor makes itself; the content scrolls beyond, with a scrollbar. In its window,
+    // down to 8 pt above the bottom of the usable area of the display the window is on (followed as
+    // the window moves, never under 240 pt); before it has one, the display under the mouse less a
+    // title bar. setMaximumHeight fixes it instead (tests, snapshots; 0 follows the display again).
     void setMaximumHeight(int);
+    int maximumHeight() const;
     int contentHeight() const;   // the whole content, scrolled or not
 
     // Opens or closes "Avanzate" (its button does the same).
@@ -73,14 +81,18 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
     void lookAndFeelChanged() override;
+    void parentHierarchyChanged() override;
+    void globalFocusChanged(juce::Component*) override;
 
 private:
     class Content;
     class ShowingWatcher;
 
     void timerCallback() override;
+    void componentMovedOrResized(juce::Component&, bool wasMoved, bool wasResized) override;
     void showingChanged();
     void fitSize();
+    void scrollIntoView(juce::Rectangle<int> area);   // in the content's coordinates
 
     voice::VoiceProcessor& processor_;
     std::unique_ptr<Content> content_;
@@ -89,7 +101,8 @@ private:
     // this window's tips and stays inside it.
     juce::TooltipWindow tooltips_;
     std::unique_ptr<ShowingWatcher> watcher_;
-    int maximumHeight_ = 0;
+    juce::Component::SafePointer<juce::Component> window_;   // the top-level it is in, watched for moves
+    int fixedMaximumHeight_ = 0;
 };
 
 // For VoiceProcessor::setEditorFactory (registered by AppController).

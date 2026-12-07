@@ -193,6 +193,10 @@ void Theme::apply() {
     setColour(juce::TooltipWindow::backgroundColourId, p.control);
     setColour(juce::TooltipWindow::textColourId, p.text);
     setColour(juce::TooltipWindow::outlineColourId, p.controlBorder);
+    // fixomic Voce's editor, when it scrolls: JUCE's thumb in tertiary ink, no track.
+    setColour(juce::ScrollBar::thumbColourId, p.textTertiary);
+    setColour(juce::ScrollBar::trackColourId, juce::Colours::transparentBlack);
+    setColour(juce::ScrollBar::backgroundColourId, juce::Colours::transparentBlack);
 }
 
 // A switch (macOS style), right-aligned in the button; the button text is its accessible name.

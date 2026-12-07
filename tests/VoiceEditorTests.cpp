@@ -5,6 +5,7 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 
+#include <algorithm>
 #include <functional>
 #include <set>
 #include <vector>
@@ -77,6 +78,50 @@ juce::Component* control(juce::Component& editor, const juce::String& id) {
 juce::String valueText(juce::Component& editor, const juce::String& id) {
     auto* value = findChild<TextBlock>(editor, [&](TextBlock& t) { return t.getComponentID() == id + ".value"; });
     return value != nullptr ? value->text() : juce::String("<none>");
+}
+
+// The label at the left of a parameter's row.
+juce::String labelText(juce::Component& editor, const juce::String& id) {
+    auto* label = findChild<TextBlock>(editor, [&](TextBlock& t) { return t.getComponentID() == id + ".label"; });
+    return label != nullptr ? label->text() : juce::String("<none>");
+}
+
+// A mouse drag across a slider, from one x to another (slider coordinates, middle of its height).
+void drag(juce::Slider& slider, float fromX, float toX) {
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const float y = static_cast<float>(slider.getHeight()) / 2.0f;
+    const auto now = juce::Time::getCurrentTime();
+    const auto event = [&](float x, bool dragged) {
+        return juce::MouseEvent(source, {x, y}, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), 1.0f, 0.0f,
+                                0.0f, 0.0f, 0.0f, &slider, &slider, now, {fromX, y}, now, 1, dragged);
+    };
+    slider.mouseDown(event(fromX, false));
+    slider.mouseDrag(event((fromX + toX) / 2.0f, true));
+    slider.mouseDrag(event(toX, true));
+    slider.mouseUp(event(toX, true));
+}
+
+// Counts the gestures the host would see for one parameter.
+struct GestureCounter final : juce::AudioProcessorListener {
+    explicit GestureCounter(int index) : index_(index) {}
+    void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+    void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails&) override {}
+    void audioProcessorParameterChangeGestureBegin(juce::AudioProcessor*, int index) override {
+        if (index == index_) ++begins;
+    }
+    void audioProcessorParameterChangeGestureEnd(juce::AudioProcessor*, int index) override {
+        if (index == index_) ++ends;
+    }
+    int begins = 0, ends = 0;
+
+private:
+    int index_;
+};
+
+juce::Viewport& viewportOf(juce::Component& editor) {
+    auto* viewport = findChild<juce::Viewport>(editor, [](juce::Viewport&) { return true; });
+    REQUIRE(viewport != nullptr);
+    return *viewport;
 }
 
 // A button the user can see, by its text.
@@ -298,8 +343,18 @@ TEST_CASE("VoiceEditor shows the main controls only until Avanzate is open", "[g
     CHECK(shows(editor, "Soglia"));
     CHECK(shows(editor, "Frequenza taglio"));
     CHECK_FALSE(shows(editor, "Isteresi"));
+    // A double click does not jump to the parameter's default (which is not the preset's value).
+    std::vector<juce::Slider*> sliders;
+    collect(editor, sliders);
+    const auto floats = std::count_if(paramSpecs().begin(), paramSpecs().end(), [](const ParamSpec& spec) { return !spec.isBool; });
+    REQUIRE(sliders.size() == static_cast<size_t>(floats));
+    for (auto* slider : sliders) {
+        INFO(slider->getComponentID());
+        CHECK_FALSE(slider->isDoubleClickReturnEnabled());
+    }
     const int closedHeight = editor.getHeight();
     CHECK(closedHeight == editor.contentHeight());
+    CHECK(closedHeight <= 760);   // fits a 13" laptop with its title bar and the Dock
 
     auto* advanced = visibleButton(editor, "Avanzate");
     REQUIRE(advanced != nullptr);
@@ -319,6 +374,52 @@ TEST_CASE("VoiceEditor shows the main controls only until Avanzate is open", "[g
     CHECK_FALSE(shownIn(editor, *control(editor, "gate_hysteresis_db")));
 }
 
+TEST_CASE("VoiceEditor reads every reduction as an amount that grows to the right", "[gui][voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    VoiceEditor editor(*p);
+    editor.setMaximumHeight(10000);
+    editor.refresh();
+    auto& range = *p->parameters().getRawParameterValue("gate_range_db");
+    REQUIRE(range.load() == Catch::Approx(-15.0f));
+
+    // The gate's range is a gain (-80..-3 dB); the editor shows what it takes off, 3..80 dB.
+    auto* gate = dynamic_cast<juce::Slider*>(control(editor, "gate_range_db"));
+    REQUIRE(gate != nullptr);
+    CHECK(labelText(editor, "gate_range_db") == "Riduzione");
+    CHECK(valueText(editor, "gate_range_db") == "15 dB");
+    CHECK(gate->getMinimum() == Catch::Approx(3.0));
+    CHECK(gate->getMaximum() == Catch::Approx(80.0));
+    CHECK(gate->getValue() == Catch::Approx(15.0));
+    CHECK(gate->getTextFromValue(gate->getValue()) == "15 dB");   // what VoiceOver reads
+    // The de-esser's is an amount already, named as the spec names it.
+    CHECK(labelText(editor, "ess_max_reduction_db") == "Riduzione massima");
+    CHECK(valueText(editor, "ess_max_reduction_db") == "8 dB");
+
+    SECTION("to the right takes more off") {
+        gate->setValue(20.0, juce::sendNotificationSync);
+        CHECK(range.load() == Catch::Approx(-20.0f));
+        CHECK(valueText(editor, "gate_range_db") == "20 dB");
+        CHECK(p->isModified());
+    }
+    SECTION("a drag is the user's gesture: an offset on the preset") {
+        GestureCounter gestures(p->parameters().getParameter("gate_range_db")->getParameterIndex());
+        p->addListener(&gestures);
+        const float from = static_cast<float>(gate->getPositionOfValue(15.0));
+        drag(*gate, from, from + 40.0f);
+        p->removeListener(&gestures);
+        CHECK(range.load() < -15.5f);
+        CHECK(gestures.begins == 1);
+        CHECK(gestures.ends == 1);
+        CHECK(p->isModified());
+    }
+    SECTION("a value set elsewhere (a preset) moves the slider") {
+        userSet(*p, "gate_range_db", -30.0f);
+        CHECK(gate->getValue() == Catch::Approx(30.0));
+        CHECK(valueText(editor, "gate_range_db") == "30 dB");
+    }
+}
+
 TEST_CASE("VoiceEditor stops growing at its maximum height and scrolls instead", "[gui][voice]") {
     juce::ScopedJuceInitialiser_GUI gui;
     auto p = makeProcessor();
@@ -327,12 +428,86 @@ TEST_CASE("VoiceEditor stops growing at its maximum height and scrolls instead",
     editor.refresh();
     CHECK(editor.getHeight() == 400);
     CHECK(editor.contentHeight() > 400);
-    auto* viewport = findChild<juce::Viewport>(editor, [](juce::Viewport&) { return true; });
-    REQUIRE(viewport != nullptr);
-    CHECK(viewport->getViewedComponent()->getHeight() == editor.contentHeight());
-    CHECK(viewport->canScrollVertically());
+    auto& viewport = viewportOf(editor);
+    CHECK(viewport.getViewedComponent()->getHeight() == editor.contentHeight());
+    CHECK(viewport.canScrollVertically());
+    // A scrollbar says there is more, and the content makes room for it (nothing hides under it).
+    CHECK(viewport.getVerticalScrollBar().isVisible());
+    CHECK_FALSE(viewport.getHorizontalScrollBar().isVisible());
+    CHECK(viewport.getViewedComponent()->getWidth() <= viewport.getMaximumVisibleWidth());
+
     editor.setMaximumHeight(10000);
     CHECK(editor.getHeight() == editor.contentHeight());
+    CHECK_FALSE(viewport.getVerticalScrollBar().isVisible());
+    CHECK(viewport.getViewedComponent()->getWidth() == VoiceEditor::kWidth);
+}
+
+TEST_CASE("VoiceEditor scrolls Avanzate and the focused control into view", "[gui][voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    VoiceEditor editor(*p);
+    editor.setMaximumHeight(420);
+    editor.refresh();
+    auto& viewport = viewportOf(editor);
+    REQUIRE(viewport.getViewPositionY() == 0);
+
+    SECTION("Avanzate: its first heading comes into view") {
+        auto* advanced = findChild<juce::Button>(editor, [](juce::Button& b) { return b.getButtonText() == "Avanzate"; });
+        REQUIRE(advanced != nullptr);
+        advanced->triggerClick();
+        REQUIRE(pumpUntil([&] { return editor.isAdvancedOpen(); }));
+        // The first heading under it is the gate's (Caption, the module's name).
+        auto* heading = findChild<TextBlock>(editor, [&](TextBlock& t) { return t.text() == "Gate" && shownIn(editor, t); });
+        REQUIRE(heading != nullptr);
+        CHECK(viewport.getViewPositionY() > 0);
+        CHECK(viewport.getViewArea().contains(heading->getBounds()));
+        CHECK(viewport.getViewArea().contains(advanced->getBounds()));
+    }
+    SECTION("keyboard focus on a control below the fold") {
+        auto* ceiling = control(editor, "lim_ceiling_db");
+        REQUIRE(ceiling != nullptr);
+        REQUIRE_FALSE(viewport.getViewArea().contains(ceiling->getBounds()));
+        juce::FocusChangeListener& focus = editor;
+        focus.globalFocusChanged(ceiling);
+        CHECK(viewport.getViewArea().contains(ceiling->getBounds()));
+        // Focus elsewhere (another window) leaves the editor where it is.
+        const int position = viewport.getViewPositionY();
+        juce::Component elsewhere;
+        focus.globalFocusChanged(&elsewhere);
+        focus.globalFocusChanged(nullptr);
+        CHECK(viewport.getViewPositionY() == position);
+    }
+}
+
+TEST_CASE("VoiceEditor stops at the bottom of the display its window is on", "[gui][voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    VoiceEditor editor(*p);
+    editor.setAdvancedOpen(true);   // taller than any display
+    const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+    REQUIRE(display != nullptr);
+    const auto user = display->userBounds.getSmallestIntegerContainer();
+    REQUIRE(user.getHeight() > 600);
+
+    // A stand-in for the plugin window: the editor under a 28 pt title bar, near the top of the display.
+    juce::Component window;
+    window.setBounds(user.getX() + 40, user.getY() + 100, VoiceEditor::kWidth, 200);
+    window.addChildComponent(editor);
+    editor.setTopLeftPosition(0, 28);
+    const auto expected = [&] { return user.getBottom() - 8 - editor.getScreenY(); };
+    CHECK(editor.getHeight() == expected());
+    CHECK(editor.getHeight() < editor.contentHeight());
+
+    // The window moves down: the editor gets shorter, so its bottom stays on the display.
+    window.setTopLeftPosition(user.getX() + 40, user.getY() + 300);
+    CHECK(editor.getHeight() == expected());
+    window.setTopLeftPosition(user.getX() + 40, user.getY() + 50);
+    CHECK(editor.getHeight() == expected());
+
+    // Closing Avanzate: as tall as the content, if it fits.
+    editor.setAdvancedOpen(false);
+    CHECK(editor.getHeight() == std::min(editor.contentHeight(), expected()));
+    window.removeChildComponent(&editor);
 }
 
 TEST_CASE("VoiceEditor reflects Learn", "[gui][voice]") {

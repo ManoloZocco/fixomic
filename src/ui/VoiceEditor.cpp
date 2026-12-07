@@ -39,21 +39,22 @@ juce::String number(double value, int decimals) {
 // ---- Layout ---------------------------------------------------------------------------------------
 
 constexpr int kPad = 16;           // window edge to content, as the panel
-constexpr int kGroupGap = 12;      // group to hairline, hairline to group
+constexpr int kGroupGap = 10;      // group to hairline, hairline to group: a parameter sheet, denser than the panel
 constexpr int kTop = 14;           // the panel's first line starts here too
 constexpr int kSwitchWidth = 40;   // as MainPanel's switches
 constexpr int kSwitchHeight = 24;
-constexpr int kRowHeight = 24;     // a slider or switch row
-constexpr int kRowGap = 2;
+constexpr int kRowHeight = 24;     // a slider or switch row, as the settings' (rows touch: a 24 pt pitch)
 constexpr int kButtonHeight = 24;  // push buttons
 constexpr int kButtonGap = 8;
 constexpr int kValueWidth = 64;    // "−12,5 dB", "5,55 kHz"
 constexpr int kLevelLabelWidth = 72;   // as the panel's and the settings' level labels
 constexpr int kTextNudge = 3;      // Body text in a 24 pt row
 constexpr int kFlatHeight = 28;
-// The window around the editor: its title bar, the 6 pt under the menu bar the panel keeps, 8 pt from
+// Before the editor has a window: the title bar, the 6 pt under the menu bar the panel keeps, 8 pt from
 // the display's bottom.
 constexpr int kWindowChrome = 28 + 6 + 8;
+constexpr int kBottomMargin = 8;     // the editor's bottom stays this far above the display's usable area
+constexpr int kMinimumHeight = 240;  // however low the window is
 constexpr int kStaleTicks = VoiceEditor::kRefreshHz / 2;   // meters unchanged this long: nothing flows
 constexpr float kReductionFullDb = 12.0f;                   // a reduction bar is full at 12 dB
 constexpr float kReductionFallDb = 0.75f;                   // per refresh: ~22 dB/s, a readable fall
@@ -251,6 +252,40 @@ public:
     }
 };
 
+// A gain under 0 dB that the user reads as the amount it takes off: the gate's range (-80..-3 dB) is
+// shown as a reduction of 3..80 dB, growing to the right as every other reduction in the editor.
+bool isNegatedReduction(const juce::String& id) { return id == "gate_range_db"; }
+
+// SliderAttachment for a slider showing the parameter's negated value: the same gestures around a
+// drag (so a move is the user's offset), the parameter itself unchanged.
+class NegatedSliderAttachment final : private juce::Slider::Listener {
+public:
+    NegatedSliderAttachment(juce::RangedAudioParameter& parameter, juce::Slider& slider)
+        : slider_(slider), attachment_(parameter, [this](float value) { setSlider(value); }, nullptr) {
+        const auto& range = parameter.getNormalisableRange();   // linear (VoiceProcessor's ranges have no skew)
+        slider_.setNormalisableRange({-static_cast<double>(range.end), -static_cast<double>(range.start),
+                                      static_cast<double>(range.interval)});
+        attachment_.sendInitialUpdate();
+        slider_.addListener(this);
+    }
+    ~NegatedSliderAttachment() override { slider_.removeListener(this); }
+
+private:
+    void setSlider(float value) {
+        const juce::ScopedValueSetter<bool> ignore(ignoreCallbacks_, true);
+        slider_.setValue(-static_cast<double>(value), juce::sendNotificationSync);
+    }
+    void sliderValueChanged(juce::Slider*) override {
+        if (!ignoreCallbacks_) attachment_.setValueAsPartOfGesture(static_cast<float>(-slider_.getValue()));
+    }
+    void sliderDragStarted(juce::Slider*) override { attachment_.beginGesture(); }
+    void sliderDragEnded(juce::Slider*) override { attachment_.endGesture(); }
+
+    juce::Slider& slider_;
+    bool ignoreCallbacks_ = false;
+    juce::ParameterAttachment attachment_;
+};
+
 void setUpPush(juce::TextButton& button, const juce::String& text, const juce::String& accessibleTitle = {}) {
     button.setButtonText(text);
     if (accessibleTitle.isNotEmpty()) button.setTitle(accessibleTitle);
@@ -325,7 +360,8 @@ public:
     void setAdvancedOpen(bool);
     bool advancedOpen() const { return advancedOpen_; }
 
-    std::function<void()> onLayoutChanged;   // the height may have changed
+    std::function<void()> onLayoutChanged;                       // the height may have changed
+    std::function<void(juce::Rectangle<int>)> onReveal;          // bring this area into view
 
     void paint(juce::Graphics&) override;
     void resized() override;
@@ -345,6 +381,7 @@ private:
         // Declared last: destroyed before the controls they attach to.
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> sliderAttachment;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> buttonAttachment;
+        std::unique_ptr<NegatedSliderAttachment> negatedAttachment;
     };
 
     struct Layout {
@@ -488,6 +525,7 @@ void VoiceEditor::Content::buildControls() {
         const auto name = utf8(spec.name);
         if (!c.moduleSwitch) {
             c.label = std::make_unique<TextBlock>(TextStyle::Body, TextBlock::Ink::Primary);
+            c.label->setComponentID(id + ".label");
             c.label->setText(name);
             addChildComponent(*c.label);
         }
@@ -507,18 +545,32 @@ void VoiceEditor::Content::buildControls() {
             slider.setTitle(utf8(module.name) + ": " + name);
             slider.setScrollWheelEnabled(false);   // the editor scrolls with the trackpad: never a value by mistake
             slider.setMouseClickGrabsKeyboardFocus(false);
-            if (spec.min < 0.0f && spec.max > 0.0f) slider.getProperties().set(Theme::kFillFromProperty, 0.0);
+            auto shown = spec;   // as the slider shows it: the gate's range negated
+            const bool negated = isNegatedReduction(id);
+            if (negated) {
+                shown.min = -spec.max;
+                shown.max = -spec.min;
+            }
+            if (shown.min < 0.0f && shown.max > 0.0f) slider.getProperties().set(Theme::kFillFromProperty, 0.0);
             c.value = std::make_unique<TextBlock>(TextStyle::Body, TextBlock::Ink::Secondary,
                                                   juce::Justification::topRight);
             c.value->setComponentID(id + ".value");
             addChildComponent(slider);
             addChildComponent(*c.value);
-            c.sliderAttachment =
-                std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(state, id, slider);
-            // After the attachment, which sets its own: the value in Italian units, for VoiceOver too.
-            slider.textFromValueFunction = [s = &spec](double v) { return formatVoiceValue(*s, static_cast<float>(v)); };
-            slider.onValueChange = [value = c.value.get(), sliderPtr = c.slider.get(), s = &spec] {
-                value->setText(formatVoiceValue(*s, static_cast<float>(sliderPtr->getValue())));
+            if (negated) {
+                auto* parameter = state.getParameter(id);
+                jassert(parameter != nullptr);
+                c.negatedAttachment = std::make_unique<NegatedSliderAttachment>(*parameter, slider);
+            } else {
+                c.sliderAttachment =
+                    std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(state, id, slider);
+            }
+            // After the attachment, which sets its own: the value in Italian units, for VoiceOver too, and no
+            // double click to the parameter's default (it is not the preset's value).
+            slider.textFromValueFunction = [shown](double v) { return formatVoiceValue(shown, static_cast<float>(v)); };
+            slider.setDoubleClickReturnValue(false, 0.0);
+            slider.onValueChange = [value = c.value.get(), sliderPtr = c.slider.get(), shown] {
+                value->setText(formatVoiceValue(shown, static_cast<float>(sliderPtr->getValue())));
             };
             slider.onValueChange();
             labelWidth_ = std::max(labelWidth_, juce::GlyphArrangement::getStringWidthInt(labelFont, name));
@@ -577,6 +629,13 @@ void VoiceEditor::Content::setAdvancedOpen(bool open) {
     updateVisibility();
     updateDimming();
     layoutChanged();
+    if (open && onReveal) {
+        // The row, the first module's heading and its parameters, as much as the view holds.
+        auto area = advanced_.getBounds().getUnion(advancedTitles_.front()->getBounds());
+        for (const auto& c : controls_)
+            if (c.module == 0 && !c.main && c.slider != nullptr) area = area.getUnion(c.slider->getBounds());
+        onReveal(area);
+    }
 }
 
 void VoiceEditor::Content::refresh() {
@@ -734,7 +793,7 @@ VoiceEditor::Content::Layout VoiceEditor::Content::layOut(int width) const {
         place(reset_, {x + content + Theme::kFlatTextInset - resetWidth, y - 3, resetWidth, kButtonHeight});
         place(modified_, {x + titleWidth + 4, y, content - titleWidth - 4 - resetWidth, 18});
     }
-    y += 18 + 6;
+    y += 18 + 4;
     const int presetsHeight = presets_.heightForWidth(content);
     place(presets_, {x, y, content, presetsHeight});
     y += presetsHeight;
@@ -770,18 +829,14 @@ VoiceEditor::Content::Layout VoiceEditor::Content::layOut(int width) const {
     for (size_t m = 0; m < modules().size(); ++m) {
         separator();
         place(*headers_[m], {x, y, content - kSwitchWidth - 8, kSwitchHeight});
-        bool first = true;
         for (const auto& c : controls_) {
             if (c.module != m) continue;
             if (c.moduleSwitch) {
                 place(*c.toggle, {x + content - kSwitchWidth, y, kSwitchWidth, kSwitchHeight});
-                y += kSwitchHeight + 4;
+                y += kSwitchHeight;
                 continue;
             }
-            if (!c.main) continue;
-            if (!first) y += kRowGap;
-            first = false;
-            row(c);
+            if (c.main) row(c);
         }
     }
     separator();
@@ -795,17 +850,12 @@ VoiceEditor::Content::Layout VoiceEditor::Content::layOut(int width) const {
             y += m == 0 ? 6 : 14;
             place(*advancedTitles_[m], {x, y, content, 16});
             y += 16 + 2;
-            bool first = true;
-            for (const auto& c : controls_) {
-                if (c.module != m || c.main) continue;
-                if (!first) y += kRowGap;
-                first = false;
-                row(c);
-            }
+            for (const auto& c : controls_)
+                if (c.module == m && !c.main) row(c);
         }
         y += 6;
     }
-    y += 10;
+    y += 6;   // under the flat row's own padding: as far from the text as the first line is from the top
     l.height = y;
     return l;
 }
@@ -828,12 +878,14 @@ void VoiceEditor::Content::paint(juce::Graphics& g) {
 
 // ---- VoiceEditor ------------------------------------------------------------------------------------
 
-// Tells the editor when it starts or stops being on screen: its own visibility, a parent's (the
-// plugin window shown or hidden) or its place in the hierarchy.
+// Tells the editor when it starts or stops being on screen (its own visibility, a parent's: the plugin
+// window shown or hidden, or its place in the hierarchy) and when it moves inside its window.
 class VoiceEditor::ShowingWatcher final : public juce::ComponentMovementWatcher {
 public:
     explicit ShowingWatcher(VoiceEditor& editor) : juce::ComponentMovementWatcher(&editor), editor_(editor) {}
-    void componentMovedOrResized(bool, bool) override {}
+    void componentMovedOrResized(bool wasMoved, bool) override {
+        if (wasMoved) editor_.fitSize();   // its top on the display moved
+    }
     void componentPeerChanged() override { editor_.showingChanged(); }
     void componentVisibilityChanged() override { editor_.showingChanged(); }
 
@@ -843,8 +895,8 @@ private:
 
 namespace {
 
-// The tallest the editor should be on the display under the mouse (the one whose menu bar the panel
-// hangs from); 0 when there is no display.
+// Before the editor has a window: the tallest it should be on the display under the mouse (the one
+// whose menu bar the panel hangs from); 0 when there is no display.
 int displayMaximumHeight() {
     const auto& displays = juce::Desktop::getInstance().getDisplays();
     const auto* display = displays.getDisplayForPoint(juce::Desktop::getInstance().getMainMouseSource().getScreenPosition());
@@ -862,17 +914,21 @@ VoiceEditor::VoiceEditor(voice::VoiceProcessor& voice)
     setOpaque(true);
     content_ = std::make_unique<Content>(processor_);
     content_->onLayoutChanged = [this] { fitSize(); };
+    content_->onReveal = [this](juce::Rectangle<int> area) { scrollIntoView(area); };
     viewport_.setViewedComponent(content_.get(), false);
-    // As the panel: a longer editor scrolls with the trackpad, without a scrollbar.
-    viewport_.setScrollBarsShown(false, false, true, false);
+    // A longer editor scrolls with the trackpad, its scrollbar saying there is more (fitSize() narrows
+    // the content to make room for it).
+    viewport_.setScrollBarsShown(true, false, true, false);
     viewport_.setWantsKeyboardFocus(false);
     addAndMakeVisible(viewport_);
-    maximumHeight_ = displayMaximumHeight();
     fitSize();
     watcher_ = std::make_unique<ShowingWatcher>(*this);
+    juce::Desktop::getInstance().addFocusChangeListener(this);
 }
 
 VoiceEditor::~VoiceEditor() {
+    juce::Desktop::getInstance().removeFocusChangeListener(this);
+    if (auto* window = window_.getComponent()) window->removeComponentListener(this);
     stopTimer();
     watcher_.reset();
 }
@@ -880,8 +936,21 @@ VoiceEditor::~VoiceEditor() {
 void VoiceEditor::refresh() { content_->refresh(); }
 
 void VoiceEditor::setMaximumHeight(int height) {
-    maximumHeight_ = std::max(0, height);
+    fixedMaximumHeight_ = std::max(0, height);
     fitSize();
+}
+
+int VoiceEditor::maximumHeight() const {
+    if (fixedMaximumHeight_ > 0) return fixedMaximumHeight_;
+    // In its window: down to the bottom of the usable area of the display the window is on, from where
+    // the editor's top is (under the title bar).
+    if (auto* window = window_.getComponent()) {
+        if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(window->getScreenBounds())) {
+            const auto user = display->userBounds.getSmallestIntegerContainer();
+            return std::max(kMinimumHeight, user.getBottom() - kBottomMargin - std::max(getScreenY(), user.getY()));
+        }
+    }
+    return displayMaximumHeight();
 }
 
 int VoiceEditor::contentHeight() const { return content_->getHeight(); }
@@ -891,10 +960,23 @@ bool VoiceEditor::isAdvancedOpen() const { return content_->advancedOpen(); }
 bool VoiceEditor::isRefreshing() const { return isTimerRunning(); }
 
 void VoiceEditor::fitSize() {
-    const int full = content_->heightForWidth(kWidth);
-    content_->setSize(kWidth, full);
-    const int height = maximumHeight_ > 0 ? std::min(full, maximumHeight_) : full;
+    const int maximum = maximumHeight();
+    int full = content_->heightForWidth(kWidth);
+    int width = kWidth;
+    if (maximum > 0 && full > maximum) {   // it scrolls: room for the scrollbar
+        width = kWidth - viewport_.getScrollBarThickness();
+        full = content_->heightForWidth(width);
+    }
+    content_->setSize(width, full);
+    const int height = maximum > 0 ? std::min(full, maximum) : full;
     if (getWidth() != kWidth || getHeight() != height) setSize(kWidth, height);   // the window follows
+}
+
+void VoiceEditor::scrollIntoView(juce::Rectangle<int> area) {
+    // As the panel: the least scroll that shows the area, its top first when it is taller than the view.
+    const auto view = viewport_.getViewArea();
+    if (view.contains(area)) return;
+    viewport_.setViewPosition(0, std::min(area.getY(), std::max(view.getY(), area.getBottom() - view.getHeight())));
 }
 
 void VoiceEditor::resized() { viewport_.setBounds(getLocalBounds()); }
@@ -902,6 +984,29 @@ void VoiceEditor::resized() { viewport_.setBounds(getLocalBounds()); }
 void VoiceEditor::paint(juce::Graphics& g) { g.fillAll(Theme::palette(*this).background); }
 
 void VoiceEditor::lookAndFeelChanged() { repaint(); }
+
+void VoiceEditor::parentHierarchyChanged() {
+    juce::AudioProcessorEditor::parentHierarchyChanged();
+    // The window it is in: its moves change how tall the editor can be.
+    auto* window = getTopLevelComponent();
+    if (window == this) window = nullptr;
+    if (window != window_.getComponent()) {
+        if (auto* previous = window_.getComponent()) previous->removeComponentListener(this);
+        window_ = window;
+        if (window != nullptr) window->addComponentListener(this);
+    }
+    fitSize();
+}
+
+void VoiceEditor::componentMovedOrResized(juce::Component& component, bool wasMoved, bool) {
+    if (wasMoved && &component == window_.getComponent()) fitSize();
+}
+
+void VoiceEditor::globalFocusChanged(juce::Component* focused) {
+    // Keyboard focus (Tab) on a control below the fold brings it into view.
+    if (focused == nullptr || !content_->isParentOf(focused)) return;
+    scrollIntoView(content_->getLocalArea(focused->getParentComponent(), focused->getBounds()).expanded(0, 8));
+}
 
 void VoiceEditor::showingChanged() {
     if (isShowing()) {

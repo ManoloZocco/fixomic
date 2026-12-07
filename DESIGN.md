@@ -158,7 +158,8 @@ Restrained, cool neutrals from a single stepped ramp per appearance, four state 
 ### Neutral
 - **Cool Paper** (#f6f7f9) / **Night Platform** (#1b1e23): panel ground.
 - **Ink** (#1b1e23 / #eef0f3): primary text. **Secondary Ink** (#545b66 / #a4aab4): labels,
-  breakdown lines. **Tertiary Ink** (#6a727e / #7f8692): meter numerals, skipped stations (≥ 4.5:1).
+  breakdown lines. **Tertiary Ink** (#6a727e / #7f8692): meter numerals, skipped stations (≥ 4.5:1), the
+  scrollbar thumb of fixomic Voce's editor.
 - **Hairline / Track** (#e1e4e8 / #2e3239): separators and meter tracks.
 
 ### Named Rules
@@ -313,10 +314,16 @@ rounded. Station markers are 11 pt circles with a 2 pt ring of ground where they
 ## fixomic Voce editor
 
 `VoiceEditor`, the editor of the built-in plugin, in its own plugin window beside the panel (like any
-plugin's), in the panel's design: same ground, type, switches, buttons, 16 pt edges, groups between
-12 pt / hairline / 12 pt. 420 pt wide (the parameters need a slider row); the height follows the
-content (≈ 830 pt with "Avanzate" closed) and stops at the display's, then the content scrolls with
-the trackpad, without a scrollbar. Rendered: `docs/screenshots/voice-editor-{light,dark}.png`.
+plugin's), in the panel's design: same ground, type, switches, buttons, 16 pt edges, hairlines
+between groups. A parameter sheet is denser than the panel: groups are 10 pt / hairline / 10 pt and
+the 24 pt rows (the settings' slider and switch height) touch, a module's header row included. 420 pt
+wide; the height follows the content (≈ 760 pt with "Avanzate" closed) down to 8 pt above the bottom
+of the usable area of the display the window is on, followed as the window moves (never under 240
+pt). Beyond that the content scrolls with the trackpad and a scrollbar says so: JUCE's thumb in
+Tertiary Ink, no track, the content narrowed by its width so nothing sits under it. Opening
+"Avanzate" scrolls its row, the first heading and that module's parameters into view; keyboard focus
+(Tab) on a control below the fold scrolls it in, as the panel brings its picker in. Rendered:
+`docs/screenshots/voice-editor-{light,dark}.png`.
 
 - **Obiettivo** (Body Strong) over the four presets in a segmented control fitted to their names.
   While the user has moved a parameter, "(modificato)" in secondary Body after the heading and a
@@ -337,9 +344,13 @@ the trackpad, without a scrollbar. Rendered: `docs/screenshots/voice-editor-{lig
   the gain taken off (full at 12 dB, nothing under 0,5 dB, a readable fall); no indicator for the EQ,
   none while the module is off; while no audio flows, the ring and empty tracks. Under it the main
   controls (spec section 5): label (Body) in a column sized by the longest one, slider, value in
-  secondary ink right-aligned (64 pt) in Italian units ("−45 dB", "+2,5 dB", "3:1", "5,5 kHz", "120
-  ms", "0,9"); a switch row for an on/off parameter ("Taglio bassi"). A module that is off, and the
-  cut frequency while the cut is off, recede to 45 % and stay operable.
+  secondary ink right-aligned (64 pt) in Italian units ("−45 dB", "+2,5 dB", "3:1", "5,5 kHz",
+  "120 ms", "0,9"); a switch row for an on/off parameter ("Taglio bassi"). A module that is off, and the
+  cut frequency while the cut is off, recede to 45 % and stay operable. One convention for reductions,
+  as the indicators: a positive amount whose fill grows to the right. The gate's "Riduzione" (a gain
+  of −80…−3 dB) reads "15 dB" on a 3…80 dB slider; the de-esser's "Riduzione massima" is an amount
+  already (0…18 dB). A double click does not jump to a parameter's default (it is not the preset's
+  value).
 - **Avanzate**: a flat disclosure row (chevron right / down, Body), closed at first; open, every other
   parameter, under a caption heading per module.
 

@@ -66,7 +66,7 @@ const std::vector<Binding>& bindings() {
         FIXOMIC_FLOAT_PARAM("ess_hz", "Frequenza", 3000.0f, 10000.0f, 10.0f, ess.hz),
         FIXOMIC_FLOAT_PARAM("ess_threshold_db", "Soglia", -24.0f, 0.0f, 0.1f, ess.thresholdDb),
         FIXOMIC_FLOAT_PARAM("ess_ratio", "Rapporto", 1.0f, 10.0f, 0.1f, ess.ratio),
-        FIXOMIC_FLOAT_PARAM("ess_max_reduction_db", "Riduzione", 0.0f, 18.0f, 0.5f, ess.maxReductionDb),
+        FIXOMIC_FLOAT_PARAM("ess_max_reduction_db", "Riduzione massima", 0.0f, 18.0f, 0.5f, ess.maxReductionDb),
         FIXOMIC_FLOAT_PARAM("ess_attack_ms", "Attacco", 0.1f, 10.0f, 0.1f, ess.attackMs),
         FIXOMIC_FLOAT_PARAM("ess_release_ms", "Rilascio", 10.0f, 300.0f, 1.0f, ess.releaseMs),
         // Peak limiter
