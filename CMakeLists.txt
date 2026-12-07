@@ -280,6 +280,7 @@ add_executable(fixomic_tests
     tests/SetupViewTests.cpp
     tests/MainPanelTests.cpp
     tests/VoiceEditorTests.cpp
+    tests/VoiceBenchmark.cpp
     tests/support/AllocCounter.cpp
 )
 target_include_directories(fixomic_tests PRIVATE tests)

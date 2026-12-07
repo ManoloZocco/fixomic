@@ -64,3 +64,49 @@ Used only to build and test, not distributed
   its Licenses folder contains it.
   License: BSL-1.0
   https://github.com/catchorg/Catch2
+
+
+Algorithms and reference data
+-----------------------------
+
+fixomic Voce (src/voice/) is written for fixomic and is under fixomic's licence. No third-party code
+was copied into it. What follows are the published algorithms and the reference numbers it was
+written from, with the licence of each work. Where a project below is GPL-licensed, that licence
+covers its code, which is not in fixomic; an algorithm is not code. None of their code is in
+fixomic.app, so no licence text for them is shipped in it.
+
+- State variable filter (the equalizer's and the de-esser's filters)
+  Andrew Simper (Cytomic), "Linear Trapezoidal Integrated SVF" (technical paper, 2013).
+  https://cytomic.com/technical-papers/
+  A published paper; no software licence.
+
+- Compressor curve (soft knee, level detection, attack and release smoothing)
+  D. Giannoulis, M. Massberg, J. D. Reiss, "Digital Dynamic Range Compressor Design: A Tutorial and
+  Analysis", Journal of the Audio Engineering Society 60(6), 2012. A published paper.
+  Ardour's a-comp plug-in is a reference implementation of the same curve (Ardour,
+  libs/plugins/a-comp.lv2, License: GPL-2.0-or-later). https://ardour.org
+
+- Noise gate (open and close thresholds, hold, limited reduction)
+  The state machine of OBS Studio's noise gate filter (plugins/obs-filters/noise-gate-filter.c,
+  License: GPL-2.0-or-later). https://github.com/obsproject/obs-studio
+
+- Equalizer (filters with smoothed parameters)
+  Ardour's a-eq plug-in, which is built on Simper's SVF (libs/plugins/a-eq.lv2,
+  License: GPL-2.0-or-later). https://ardour.org
+
+- De-esser (a dynamic high band with relative detection)
+  The approach of ZamDynamicEQ (License: GPL-2.0-or-later) and FxmeFX (License: AGPL-3.0-or-later).
+
+- Peak limiter (look-ahead, "peak hold plus moving average")
+  Signalsmith Audio, "Designing a straightforward limiter" (2022).
+  https://signalsmith-audio.co.uk/writing/2022/limiter/
+  License: MIT.
+
+- Average speech spectrum used by "Impara la mia voce"
+  D. Byrne et al., "An international comparison of long-term average speech spectra", Journal of the
+  Acoustical Society of America 96(4), 1994. The 25 third-octave levels (63 Hz to 16 kHz) are in
+  src/voice/VoiceAnalysis.h as numbers; reference data, not code.
+
+The starting values of the four presets were chosen from public examples (EasyEffects' "NPR voice",
+OBS Studio's default noise gate and compressor settings and others) and tuned by ear. No preset
+file was copied.

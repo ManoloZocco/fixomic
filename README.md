@@ -31,6 +31,10 @@ virtuale, **fixomic Mic**.
 - **Catena di plugin.** Aggiungi, riordina con il trascinamento e metti in bypass plugin AU e VST3,
   per esempio un gate e iZotope Nectar. La finestra di un plugin si apre accanto al pannello, che
   resta aperto; catena e regolazioni restano salvate.
+- **fixomic Voce.** Un plugin incluso, senza niente da installare: gate, equalizzatore, compressore,
+  de-esser e protezione dei picchi, con quattro obiettivi (chiara in chiamata, calda e piena, stanza
+  rumorosa, naturale). «Impara la mia voce» lo regola su te e sul tuo microfono in circa 13 secondi.
+  Aggiunge 3 ms di ritardo.
 - **fixomic Mic.** Un microfono virtuale, fornito da un driver incluso nell'app e derivato da
   BlackHole. Lo scegli in Discord, Zoom o qualsiasi altra app.
 - **Solo quando serve.** Finché nessuna app usa fixomic Mic, fixomic non apre il microfono: niente
@@ -251,6 +255,9 @@ Note:
   VST3 SDK (MIT) e le altre componenti incluse sono elencate in [NOTICE](NOTICE). I testi delle
   licenze sono anche dentro l'app, in `fixomic.app/Contents/Resources/Licenses`. Catch2 (BSL-1.0)
   serve solo ai test.
+- **fixomic Voce**: scritto per fixomic, senza codice di terzi. Gli algoritmi e i dati di riferimento
+  da cui nasce (Simper, Giannoulis e altri, OBS, Ardour, Signalsmith, Byrne) sono citati in
+  [NOTICE](NOTICE), con le loro licenze.
 - **Codice sorgente**: tutto il sorgente dell'app e del driver, come chiedono la AGPL-3.0 e la
   GPL-3.0, è in questo repository, <https://github.com/ManoloZocco/fixomic>. Le release si
   scaricano dallo stesso repository.
@@ -284,6 +291,10 @@ a virtual microphone, **fixomic Mic**. The screenshots are above.
 - **Plugin chain.** Add, reorder by dragging and bypass AU and VST3 plugins, for example a gate and
   iZotope Nectar. A plugin's window opens beside the panel, which stays open; the chain and its
   settings are saved.
+- **fixomic Voce.** A plugin included in the app, with nothing to install: gate, equaliser,
+  compressor, de-esser and peak protection, with four goals (clear on a call, warm and full, noisy
+  room, natural). «Impara la mia voce» (learn my voice) adjusts it to you and your microphone in about
+  13 seconds. It adds 3 ms of delay.
 - **fixomic Mic.** A virtual microphone, provided by a driver that ships inside the app and is
   derived from BlackHole. You choose it in Discord, Zoom or any other app.
 - **Only when needed.** While no app uses fixomic Mic, fixomic does not open the microphone: no
@@ -473,6 +484,9 @@ Notes:
   the VST3 SDK (MIT) and the other bundled components are listed in [NOTICE](NOTICE). The licence
   texts are also inside the app, in `fixomic.app/Contents/Resources/Licenses`. Catch2 (BSL-1.0) is
   used only by the tests.
+- **fixomic Voce**: written for fixomic, with no third-party code. The algorithms and reference data
+  it comes from (Simper, Giannoulis and others, OBS, Ardour, Signalsmith, Byrne) are credited in
+  [NOTICE](NOTICE), with their licences.
 - **Source code**: the complete source of the app and of the driver, as the AGPL-3.0 and the
   GPL-3.0 require, is in this repository, <https://github.com/ManoloZocco/fixomic>. The releases
   are downloaded from the same repository.

@@ -55,7 +55,9 @@ fixomic Mic (no orange mic dot otherwise).
 - Global bypass sends the raw mic to fixomic Mic. AEC can be turned off. Total added latency is
   always visible (buffer + AEC + plugin-reported latency): ≤ 16 ms with AEC, ≤ 5 ms without.
 - Echo-removed indicator comes from the AEC's ERLE estimate; nothing to show until it measured.
-- One chain only in v1 (no presets). No recording, timeline, tracks, mixer, MIDI.
+- One chain only; the chain itself has no saved presets. fixomic Voce, the built-in voice plugin
+  (gate, EQ, compressor, de-esser, peak protection), has four goal presets and a one-shot «Impara»
+  that tunes it to the microphone. No recording, timeline, tracks, mixer, MIDI.
 - UI language: Italian. Code and comments: English.
 - Status texts are decided in the plan (e.g. Idle "In attesa — nessuna app usa fixomic Mic",
   Running "Attivo", bypass "Bypass — audio non elaborato").
