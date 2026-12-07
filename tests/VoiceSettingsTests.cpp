@@ -237,6 +237,27 @@ TEST_CASE("Parameter ids are unique, named and round-trip through getValue and s
             }
         }
     }
+    SECTION("access by position reads and writes the same field as access by id") {
+        for (size_t index = 0; index < specs.size(); ++index) {
+            const auto& spec = specs[index];
+            INFO(spec.id);
+            VoiceSettings byId;
+            VoiceSettings byIndex;
+            const float value = spec.isBool ? 1.0f - getValue(byId, spec.id) : 0.5f * (spec.min + spec.max) + spec.step;
+            setValue(byId, spec.id, value);
+            setValueAt(byIndex, index, value);
+            CHECK(getValueAt(byIndex, index) == getValue(byId, spec.id));
+            for (size_t other = 0; other < specs.size(); ++other) {
+                CHECK(getValueAt(byIndex, other) == getValue(byId, specs[other].id));
+            }
+        }
+        // out of range positions and non-finite values do nothing
+        VoiceSettings s;
+        setValueAt(s, specs.size(), 5.0f);
+        setValueAt(s, 1, std::numeric_limits<float>::quiet_NaN());
+        CHECK(getValueAt(s, specs.size()) == 0.0f);
+        CHECK(getValue(s, specs[1].id) == getValue(VoiceSettings{}, specs[1].id));
+    }
     SECTION("the table starts from the struct defaults") {
         const VoiceSettings s;
         CHECK(getValue(s, "gate_open_db") == Approx(-45.0f));

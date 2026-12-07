@@ -28,9 +28,10 @@ struct MicKey {
 //  - processBlock() is the audio thread: it reads the parameters (atomics), never allocates,
 //    locks, logs or throws.
 //  - Everything else is the message thread's, except the parameter listener, which only records
-//    offsets (under a lock) and so tolerates being called from any thread.
-//  - Pointers and references returned by getters (currentMeasures(), parameters()) are valid on the
-//    message thread until the next call that changes state.
+//    offsets (under a lock) and so tolerates being called from any thread. It is not real-time
+//    safe (it locks and may allocate): a host that changed parameters from inside its audio
+//    callback would lock there. fixomic's writers are the editor and state loads.
+//  - The reference returned by parameters() lives as long as the processor.
 //
 // Latency: the gate's look-ahead (2 ms) plus the limiter's (1 ms), whether the modules are on or off.
 class VoiceProcessor final : public juce::AudioPluginInstance, private juce::AudioProcessorValueTreeState::Listener {
@@ -54,8 +55,8 @@ public:
     // volume in dB. Idempotent: settings are recomputed only when the key changes or the volume
     // appears, disappears or moves by more than 0.5 dB from the one the settings were computed for.
     void setMicrophone(const MicKey& key, const juce::String& name, std::optional<float> volumeDb);
-    // The measures learned for the current microphone, or nullptr (no microphone, or none learned).
-    const Measures* currentMeasures() const;
+    // A copy of the measures learned for the current microphone, if there are any.
+    std::optional<Measures> currentMeasures() const;
     juce::String currentMicName() const;
 
     // ---- preset and offsets (message thread) -------------------------------------------------

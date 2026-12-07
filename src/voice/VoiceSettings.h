@@ -46,6 +46,11 @@ float getValue(const VoiceSettings& settings, const juce::String& id);
 // non-finite values are ignored.
 void setValue(VoiceSettings& settings, const juce::String& id, float value);
 
+// The same by position in paramSpecs(), with no string lookup and no allocation (what the audio
+// thread uses). A position past the end reads 0 and writes nothing.
+float getValueAt(const VoiceSettings& settings, size_t index) noexcept;
+void setValueAt(VoiceSettings& settings, size_t index, float value) noexcept;
+
 // ---- Presets -----------------------------------------------------------------------------------
 
 enum class PresetId { clearCall, warmFull, noisyRoom, natural };

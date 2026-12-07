@@ -11,6 +11,7 @@ namespace {
 constexpr double kDefaultSampleRate = 48000.0;
 constexpr int kStateVersion = 1;
 constexpr float kVolumeChangeDb = 0.5f; // a smaller input volume change does not recompute
+constexpr double kMaxTimeMs = 9.0e18;    // a saved time beyond this does not fit juce::Time's int64
 
 int gateLookaheadFor(double sampleRate) {
     return static_cast<int>(std::lround(0.002 * sampleRate));
@@ -74,6 +75,7 @@ std::optional<Entry> parseMic(const juce::XmlElement& e) {
     const auto channel = numberAttribute(e, "channel");
     const auto time = numberAttribute(e, "time");
     if (!channel || !time || std::floor(*channel) != *channel || std::abs(*channel) > 1.0e6) return std::nullopt;
+    if (std::abs(*time) > kMaxTimeMs) return std::nullopt; // would not fit the int64 milliseconds
     entry.key.channel = static_cast<int>(*channel);
     entry.measures.when = juce::Time(static_cast<juce::int64>(*time));
 
@@ -214,7 +216,7 @@ void VoiceProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 
     // Parameters -> settings -> modules, every block (the modules smooth what has changed).
     VoiceSettings settings;
-    for (size_t i = 0; i < ids_.size(); ++i) setValue(settings, ids_[i], rawValues_[i]->load(std::memory_order_relaxed));
+    for (size_t i = 0; i < rawValues_.size(); ++i) setValueAt(settings, i, rawValues_[i]->load(std::memory_order_relaxed));
     gate_.setParams(settings.gate);
     eq_.setParams(settings.eq);
     comp_.setParams(settings.comp);
@@ -283,9 +285,11 @@ const Measures* VoiceProcessor::measuresFor(const MicKey& key) const {
     return nullptr;
 }
 
-const Measures* VoiceProcessor::currentMeasures() const {
+std::optional<Measures> VoiceProcessor::currentMeasures() const {
     const juce::ScopedLock lock(stateLock_);
-    return currentKey_.has_value() ? measuresFor(*currentKey_) : nullptr;
+    const Measures* measures = currentKey_.has_value() ? measuresFor(*currentKey_) : nullptr;
+    if (measures == nullptr) return std::nullopt;
+    return *measures;
 }
 
 juce::String VoiceProcessor::currentMicName() const {
@@ -327,7 +331,7 @@ void VoiceProcessor::recompute() {
         auto* parameter = parameterObjects_[i];
         // The value the parameter will really hold (its step snaps it); skip what is already there.
         const float wanted = parameter->convertTo0to1(parameter->convertFrom0to1(
-            parameter->convertTo0to1(getValue(target, ids_[i]))));
+            parameter->convertTo0to1(getValueAt(target, i))));
         if (std::abs(parameter->getValue() - wanted) > 1.0e-7f) parameter->setValueNotifyingHost(wanted);
     }
     applying_.store(false);

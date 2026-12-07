@@ -433,10 +433,10 @@ TEST_CASE("Measures are per microphone and overrides survive a switch", "[voice]
     load(p, stateXml("<Measures>" + micXml("mic-a", "Mic A", -60.0f, -30.0f, 2.0f) + "</Measures>" +
                      "<Overrides><O id=\"eq_presence_db\" d=\"1.5\"/></Overrides>"));
     CHECK(p.isModified());
-    CHECK(p.currentMeasures() == nullptr); // no microphone yet
+    CHECK_FALSE(p.currentMeasures().has_value()); // no microphone yet
 
     p.setMicrophone(a, "Mic A", std::nullopt);
-    REQUIRE(p.currentMeasures() != nullptr);
+    REQUIRE(p.currentMeasures().has_value());
     CHECK(p.currentMeasures()->noiseDb == Approx(-60.0f));
     CHECK(p.currentMicName() == "Mic A");
     CHECK(param(p, "gate_open_db") == Approx(-48.0f).margin(0.06)); // -60 + 0.4 * 30
@@ -444,7 +444,7 @@ TEST_CASE("Measures are per microphone and overrides survive a switch", "[voice]
     CHECK(param(p, "eq_presence_db") == Approx(3.0f).margin(0.06));
 
     p.setMicrophone(b, "Mic B", std::nullopt);
-    CHECK(p.currentMeasures() == nullptr);
+    CHECK_FALSE(p.currentMeasures().has_value());
     CHECK(p.currentMicName() == "Mic B");
     CHECK(param(p, "gate_open_db") == Approx(-45.0f).margin(0.06)); // the preset's absolute value
     CHECK(param(p, "eq_presence_db") == Approx(4.0f).margin(0.06)); // 2.5 + 1.5
@@ -457,19 +457,60 @@ TEST_CASE("Measures are per microphone and overrides survive a switch", "[voice]
 
     SECTION("a channel is part of the key") {
         p.setMicrophone(MicKey{"mic-a", 1}, "Mic A (2)", std::nullopt);
-        CHECK(p.currentMeasures() == nullptr);
+        CHECK_FALSE(p.currentMeasures().has_value());
     }
     SECTION("the measures are saved and come back") {
         VoiceProcessor q;
         load(q, saved(p));
         q.setMicrophone(a, "Mic A", std::nullopt);
-        REQUIRE(q.currentMeasures() != nullptr);
+        REQUIRE(q.currentMeasures().has_value());
         CHECK(q.currentMeasures()->presenceDevDb == Approx(2.0f));
         CHECK(q.currentMeasures()->speechSeconds == Approx(8.0f));
         CHECK(q.currentMeasures()->when.toMilliseconds() == 1700000000000LL);
         CHECK_FALSE(q.currentMeasures()->inputVolumeDb.has_value());
         CHECK(param(q, "gate_open_db") == Approx(-48.0f).margin(0.06));
     }
+}
+
+TEST_CASE("A microphone uid and name with XML characters, accents and a newline round-trip", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const juce::String uid = juce::String::fromUTF8("AppleUSB:\"mic\" & <1> \xc3\xa8\xe6\x97\xa5\nB");
+    const juce::String name = juce::String::fromUTF8("Microfono \"Bl\xc3\xb9\" & <USB> \xe2\x80\x94 n\xc2\xb0" "1\r\nriga 2");
+
+    // A state written by JUCE's own XML writer, so the escaping is not the test's.
+    juce::XmlElement root("FixomicVoce");
+    root.setAttribute("version", 1);
+    root.setAttribute("preset", "clear-call");
+    auto* mic = root.createNewChildElement("Measures")->createNewChildElement("Mic");
+    mic->setAttribute("uid", uid);
+    mic->setAttribute("channel", 3);
+    mic->setAttribute("name", name);
+    for (const char* field : {"time", "noise", "speech", "peak", "sib", "sibFrac", "body", "mud", "presence", "air",
+                              "speechSeconds"}) {
+        mic->setAttribute(field, 0);
+    }
+    mic->setAttribute("noise", -60);
+    mic->setAttribute("speech", -30);
+
+    VoiceProcessor p;
+    load(p, root.toString());
+    VoiceProcessor q;
+    load(q, saved(p));
+    q.setMicrophone(MicKey{uid, 3}, name, std::nullopt);
+    REQUIRE(q.currentMeasures().has_value());
+    CHECK(q.currentMeasures()->speechDb == Approx(-30.0f));
+    q.setMicrophone(MicKey{uid.dropLastCharacters(1), 3}, name, std::nullopt); // a near miss is another microphone
+    CHECK_FALSE(q.currentMeasures().has_value());
+
+    const auto xml = juce::parseXML(saved(q));
+    REQUIRE(xml != nullptr);
+    const auto* measures = xml->getChildByName("Measures");
+    REQUIRE(measures != nullptr);
+    const auto* entry = measures->getChildByName("Mic");
+    REQUIRE(entry != nullptr);
+    CHECK(entry->getStringAttribute("uid") == uid);
+    CHECK(entry->getStringAttribute("name") == name);
+    CHECK(entry->getIntAttribute("channel") == 3);
 }
 
 TEST_CASE("setMicrophone recomputes only for another microphone or a volume change over 0.5 dB", "[voice]") {
@@ -508,7 +549,7 @@ TEST_CASE("A corrupt or future state falls back safely", "[voice]") {
             CHECK_NOTHROW(p.setStateInformation(text, static_cast<int>(std::strlen(text))));
             CHECK(p.preset() == PresetId::clearCall);
             CHECK_FALSE(p.isModified());
-            CHECK(p.currentMeasures() == nullptr);
+            CHECK_FALSE(p.currentMeasures().has_value());
         }
         VoiceProcessor p;
         CHECK_NOTHROW(p.setStateInformation(nullptr, 0));
@@ -532,19 +573,32 @@ TEST_CASE("A corrupt or future state falls back safely", "[voice]") {
                          "<O id=\"eq_mud_db\" d=\"-inf\"/><O id=\"eq_presence_db\" d=\"abc\"/></Overrides>"));
         CHECK_FALSE(p.isModified());
         p.setMicrophone(MicKey{"mic-a", 0}, "Mic A", std::nullopt);
-        CHECK(p.currentMeasures() == nullptr);
+        CHECK_FALSE(p.currentMeasures().has_value());
         CHECK(param(p, "gate_open_db") == Approx(-45.0f).margin(0.06));
         p.setMicrophone(MicKey{"mic-c", 0}, "Mic C", std::nullopt);
-        CHECK(p.currentMeasures() == nullptr);
+        CHECK_FALSE(p.currentMeasures().has_value());
         p.setMicrophone(MicKey{"mic-b", 0}, "Mic B", std::nullopt);
-        CHECK(p.currentMeasures() != nullptr); // the good entry stays
+        CHECK(p.currentMeasures().has_value()); // the good entry stays
         for (const auto& spec : paramSpecs()) CHECK(std::isfinite(param(p, spec.id)));
+    }
+    SECTION("a time too large for a date drops the entry") {
+        VoiceProcessor p;
+        const auto good = micXml("mic-a", "Mic A");
+        load(p, stateXml("<Measures>" + good + good.replace("mic-a", "mic-b").replace("1700000000000", "1e30") +
+                         good.replace("mic-a", "mic-c").replace("1700000000000", "-1e19") + "</Measures>"));
+        p.setMicrophone(MicKey{"mic-b", 0}, "Mic B", std::nullopt);
+        CHECK_FALSE(p.currentMeasures().has_value());
+        p.setMicrophone(MicKey{"mic-c", 0}, "Mic C", std::nullopt);
+        CHECK_FALSE(p.currentMeasures().has_value());
+        p.setMicrophone(MicKey{"mic-a", 0}, "Mic A", std::nullopt);
+        REQUIRE(p.currentMeasures().has_value());
+        CHECK(p.currentMeasures()->when.toMilliseconds() == 1700000000000LL);
     }
     SECTION("a missing measure field drops the entry") {
         VoiceProcessor p;
         load(p, stateXml("<Measures>" + micXml("mic-a", "Mic A").replace(" speech=\"", " speechX=\"") + "</Measures>"));
         p.setMicrophone(MicKey{"mic-a", 0}, "Mic A", std::nullopt);
-        CHECK(p.currentMeasures() == nullptr);
+        CHECK_FALSE(p.currentMeasures().has_value());
     }
     SECTION("a future version with unknown children keeps what it understands") {
         VoiceProcessor p;
@@ -558,7 +612,7 @@ TEST_CASE("A corrupt or future state falls back safely", "[voice]") {
         CHECK(param(p, "eq_presence_db") ==
               Approx(computeSettings(PresetId::warmFull, nullptr, std::nullopt).eq.presenceDb + 1.0f).margin(0.06));
         p.setMicrophone(MicKey{"mic-a", 0}, "Mic A", std::nullopt);
-        CHECK(p.currentMeasures() != nullptr);
+        CHECK(p.currentMeasures().has_value());
         // saved again, it is a version 1 state
         const auto xml = juce::parseXML(saved(p));
         REQUIRE(xml != nullptr);

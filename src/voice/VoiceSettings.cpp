@@ -222,6 +222,16 @@ void setValue(VoiceSettings& settings, const juce::String& id, float value) {
     if (const Binding* binding = findBinding(id)) binding->set(settings, value);
 }
 
+float getValueAt(const VoiceSettings& settings, size_t index) noexcept {
+    const auto& table = bindings();
+    return index < table.size() ? table[index].get(settings) : 0.0f;
+}
+
+void setValueAt(VoiceSettings& settings, size_t index, float value) noexcept {
+    const auto& table = bindings();
+    if (index < table.size() && std::isfinite(value)) table[index].set(settings, value);
+}
+
 // ---- Presets -------------------------------------------------------------------------------------
 
 juce::String presetKey(PresetId id) {
