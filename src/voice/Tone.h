@@ -39,6 +39,8 @@ public:
     // Ignored as a whole if any value is not finite.
     void setParams(const EqParams& params) noexcept;
     void process(float* io, int n) noexcept;
+    // False once an internal state has gone non-finite; it stays so until reset().
+    bool isFinite() const noexcept;
 
 private:
     enum Index {
@@ -104,6 +106,8 @@ public:
     // Ignored if not finite.
     void setActivityFloorDb(float floorDb) noexcept;
     void process(float* io, int n) noexcept;
+    // False once an internal state has gone non-finite; it stays so until reset().
+    bool isFinite() const noexcept;
 
     // Largest gain reduction applied during the last process() call, in dB (<= 0).
     float gainReductionDb() const noexcept { return reductionDb_.load(std::memory_order_relaxed); }

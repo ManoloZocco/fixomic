@@ -226,6 +226,56 @@ TEST_CASE("Gate treats a non-finite sample as silence", "[voice]") {
     CHECK(trace.output.back() == Approx(reference.output.back()).margin(1e-6));
 }
 
+TEST_CASE("Gate says when a huge sample left its state non-finite, and reset() recovers it", "[voice]") {
+    Gate gate;
+    setUpGate(gate);
+    std::vector<float> input;
+    for (int i = 0; i < msToSamples(200); ++i) {
+        input.push_back(dbToGain(-20.0f) * static_cast<float>(std::sin(2.0 * std::numbers::pi * 1000.0 * i / kFs)));
+    }
+    CHECK(gate.isFinite());
+    auto poisoned = input;
+    poisoned[100] = 1.0e20f; // finite, but the detector's square overflows
+    gate.process(poisoned.data(), static_cast<int>(poisoned.size()));
+    CHECK_FALSE(gate.isFinite());
+
+    gate.reset();
+    CHECK(gate.isFinite());
+    auto again = input;
+    gate.process(again.data(), static_cast<int>(again.size()));
+    CHECK(gate.isFinite());
+    CHECK(gate.isOpen());
+    CHECK(std::abs(again.back()) > 0.0f);
+}
+
+TEST_CASE("Gate ignores parameters that are not finite", "[voice]") {
+    std::vector<float> input;
+    for (int i = 0; i < msToSamples(300); ++i) {
+        const float level = i < msToSamples(150) ? -20.0f : -70.0f; // open, then closing
+        input.push_back(dbToGain(level) * static_cast<float>(std::sin(2.0 * std::numbers::pi * 1000.0 * i / kFs)));
+    }
+    Gate reference;
+    setUpGate(reference);
+    const auto expected = runGate(reference, input);
+
+    for (const auto& spoil : std::vector<void (*)(GateParams&)>{
+             [](GateParams& p) { p.openDb = std::numeric_limits<float>::quiet_NaN(); },
+             [](GateParams& p) { p.hysteresisDb = std::numeric_limits<float>::infinity(); },
+             [](GateParams& p) { p.rangeDb = std::numeric_limits<float>::quiet_NaN(); },
+             [](GateParams& p) { p.attackMs = std::numeric_limits<float>::infinity(); },
+             [](GateParams& p) { p.holdMs = std::numeric_limits<float>::quiet_NaN(); },
+             [](GateParams& p) { p.releaseMs = -std::numeric_limits<float>::infinity(); }}) {
+        Gate gate;
+        setUpGate(gate);
+        GateParams params;
+        spoil(params);
+        gate.setParams(params);
+        const auto trace = runGate(gate, input);
+        CHECK(trace.output == expected.output);
+        CHECK(gate.isFinite());
+    }
+}
+
 TEST_CASE("Gate follows a range change while closed at the release rate", "[voice]") {
     GateParams params;
     params.rangeDb = -30.0f;
@@ -363,6 +413,34 @@ TEST_CASE("PeakLimiter recovers after a peak and reports the reduction", "[voice
     CHECK(signal.back() == Approx(0.1f).margin(1e-4));
 }
 
+TEST_CASE("PeakLimiter ignores parameters that are not finite", "[voice]") {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    std::vector<float> input(4800, 0.1f);
+    input[1000] = 4.0f;
+    input[3000] = -3.0f;
+
+    PeakLimiter reference;
+    setUpLimiter(reference, limiterParams());
+    auto expected = input;
+    reference.process(expected.data(), static_cast<int>(expected.size()));
+
+    for (const auto& spoil : std::vector<void (*)(LimiterParams&, float)>{
+             [](LimiterParams& p, float v) { p.ceilingDb = v; }, [](LimiterParams& p, float v) { p.releaseMs = v; }}) {
+        for (const float bad : {nan, inf, -inf}) {
+            PeakLimiter limiter;
+            setUpLimiter(limiter, limiterParams());
+            LimiterParams params = limiterParams();
+            spoil(params, bad);
+            limiter.setParams(params);
+            CHECK(limiter.isFinite());
+            auto output = input;
+            limiter.process(output.data(), static_cast<int>(output.size()));
+            CHECK(output == expected);
+        }
+    }
+}
+
 TEST_CASE("PeakLimiter treats a non-finite sample as silence", "[voice]") {
     PeakLimiter limiter;
     setUpLimiter(limiter, limiterParams());
@@ -490,6 +568,47 @@ TEST_CASE("Compressor attacks and releases with its time constants", "[voice]") 
     std::vector<float> silence(2400, 0.0f);
     compressor.process(silence.data(), 2400);
     CHECK(compressor.gainReductionDb() < -4.0f);
+}
+
+TEST_CASE("Compressor ignores parameters that are not finite", "[voice]") {
+    const auto input = sineAtRmsDb(-12.0f, 9600);
+    TestCompressor reference({});
+    auto expected = input;
+    processInBlocks(reference, expected);
+
+    for (const auto& spoil : std::vector<void (*)(CompressorParams&)>{
+             [](CompressorParams& p) { p.thresholdDb = std::numeric_limits<float>::quiet_NaN(); },
+             [](CompressorParams& p) { p.ratio = std::numeric_limits<float>::infinity(); },
+             [](CompressorParams& p) { p.kneeDb = std::numeric_limits<float>::quiet_NaN(); },
+             [](CompressorParams& p) { p.attackMs = std::numeric_limits<float>::infinity(); },
+             [](CompressorParams& p) { p.releaseMs = -std::numeric_limits<float>::infinity(); },
+             [](CompressorParams& p) { p.makeupDb = std::numeric_limits<float>::quiet_NaN(); }}) {
+        TestCompressor compressor({});
+        CompressorParams params;
+        spoil(params);
+        compressor.setParams(params);
+        auto output = input;
+        processInBlocks(compressor, output);
+        CHECK(output == expected);
+        CHECK(compressor.isFinite());
+    }
+}
+
+TEST_CASE("Compressor says when a huge sample left its state non-finite, and reset() recovers it", "[voice]") {
+    TestCompressor compressor({});
+    const auto input = sineAtRmsDb(-20.0f, 4800);
+    CHECK(compressor.isFinite());
+    auto poisoned = input;
+    poisoned[100] = 1.0e20f; // finite, but the detector's square overflows
+    processInBlocks(compressor, poisoned);
+    CHECK_FALSE(compressor.isFinite());
+
+    compressor.reset();
+    CHECK(compressor.isFinite());
+    auto again = input;
+    processInBlocks(compressor, again);
+    for (const float y : again) REQUIRE(std::isfinite(y));
+    CHECK(rmsOf(again, 2400, 4800) > 0.0);
 }
 
 TEST_CASE("Compressor off passes the input, fades on a switch and stays finite", "[voice]") {

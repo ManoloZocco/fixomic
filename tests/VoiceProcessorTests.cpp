@@ -11,6 +11,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <numbers>
 #include <thread>
 #include <vector>
 
@@ -293,6 +294,44 @@ TEST_CASE("VoiceProcessor output stays finite and under the ceiling", "[voice]")
                 CHECK(worst <= ceiling);
             }
         }
+    }
+}
+
+// Spec section 2: a non-finite internal state is cleared by the next block. One finite sample so large
+// that its square overflows (1e20, the largest float) used to leave the detectors at NaN, and the
+// output silent until the next prepareToPlay().
+TEST_CASE("A huge finite input sample does not silence the processor", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    for (const float spike : {1.0e20f, std::numeric_limits<float>::max(), -std::numeric_limits<float>::max()}) {
+        INFO("spike " << spike);
+        auto p = makeProcessor();
+        juce::AudioBuffer<float> buffer(1, kBlock);
+        int t = 0;
+        // One block of a 300 Hz sine at -20 dBFS RMS (with the spike at `spikeAt`, if any); the
+        // output's peak.
+        const auto block = [&](int spikeAt) {
+            for (int i = 0; i < kBlock; ++i, ++t) {
+                buffer.setSample(0, i, 0.1414f * std::sin(2.0f * std::numbers::pi_v<float> * 300.0f * static_cast<float>(t) / 48000.0f));
+            }
+            if (spikeAt >= 0) buffer.setSample(0, spikeAt, spike);
+            process(*p, buffer);
+            float peak = 0.0f;
+            for (int i = 0; i < kBlock; ++i) {
+                const float y = buffer.getSample(0, i);
+                REQUIRE(std::isfinite(y));
+                peak = std::max(peak, std::abs(y));
+            }
+            return peak;
+        };
+
+        float before = 0.0f;
+        for (int b = 0; b < 100; ++b) before = block(-1); // about a second
+        REQUIRE(before > 0.05f);
+        block(kBlock / 2);
+        CHECK(std::max(block(-1), block(-1)) > 1.0e-4f); // not silent within two blocks
+        float after = 0.0f;
+        for (int b = 0; b < 100; ++b) after = block(-1);
+        CHECK(after == Approx(before).epsilon(0.05)); // and back to normal a second later
     }
 }
 

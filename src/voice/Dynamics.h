@@ -14,9 +14,13 @@ namespace fixomic::voice {
 // fade-in at start); only later parameter changes move smoothly.
 //
 // Threading: prepare() allocates and runs off the audio thread. setParams(), reset(), process()
-// and the getters never allocate, lock, log or throw. setParams(), reset() and process() belong to
-// the same (audio) thread; the meter getters (gainDb, isOpen, gainReductionDb) are atomics that
-// any thread may read.
+// and the getters never allocate, lock, log or throw. setParams(), reset(), process() and
+// isFinite() belong to the same (audio) thread; the meter getters (gainDb, isOpen,
+// gainReductionDb) are atomics that any thread may read.
+//
+// Every module's setParams() ignores the whole set if any value is not finite. Non-finite input
+// samples count as silence; a finite sample so large that a detector's square overflows can still
+// leave a state non-finite for good: isFinite() says so, and reset() recovers.
 
 struct GateParams {
     bool on = true;
@@ -37,6 +41,8 @@ public:
     void reset() noexcept;
     void setParams(const GateParams& params) noexcept;
     void process(float* io, int n) noexcept;
+    // False once an internal state has gone non-finite; it stays so until reset().
+    bool isFinite() const noexcept;
 
     // Gain currently applied, in dB (<= 0), as of the end of the last process() call.
     float gainDb() const noexcept { return gainDb_.load(std::memory_order_relaxed); }
@@ -83,6 +89,8 @@ public:
     void reset() noexcept;
     void setParams(const LimiterParams& params) noexcept;
     void process(float* io, int n) noexcept;
+    // False once an internal state has gone non-finite; it stays so until reset().
+    bool isFinite() const noexcept;
 
     // Largest gain reduction applied during the last process() call, in dB (<= 0).
     float gainReductionDb() const noexcept { return reductionDb_.load(std::memory_order_relaxed); }
@@ -131,6 +139,8 @@ public:
     void reset() noexcept;
     void setParams(const CompressorParams& params) noexcept;
     void process(float* io, int n) noexcept;
+    // False once an internal state has gone non-finite; it stays so until reset().
+    bool isFinite() const noexcept;
 
     // Largest gain reduction applied during the last process() call, in dB (<= 0), makeup excluded.
     float gainReductionDb() const noexcept { return reductionDb_.load(std::memory_order_relaxed); }

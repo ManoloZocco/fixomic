@@ -394,6 +394,43 @@ TEST_CASE("DeEsser off passes the input and a switch fades", "[voice]") {
     CHECK(deEsser.gainReductionDb() < -3.0f);
 }
 
+TEST_CASE("DeEsser says when a huge sample left its state non-finite, and reset() recovers it", "[voice]") {
+    TestDeEsser deEsser;
+    const auto input = sibilance(-26.0f, 4800);
+    CHECK(deEsser.isFinite());
+    auto poisoned = input;
+    poisoned[100] = 1.0e20f; // finite, but the level detectors' square overflows
+    run(deEsser, poisoned);
+    CHECK_FALSE(deEsser.isFinite());
+
+    deEsser.reset();
+    CHECK(deEsser.isFinite());
+    auto again = input;
+    run(deEsser, again);
+    for (const float y : again) REQUIRE(std::isfinite(y));
+    CHECK(deEsser.gainReductionDb() < -3.0f);
+}
+
+TEST_CASE("Equalizer says when an overflowing signal left its state non-finite, and reset() recovers it", "[voice]") {
+    EqParams params;
+    params.presenceDb = 12.0f;
+    params.airDb = 12.0f;
+    auto eq = makeEqualizer(params);
+    CHECK(eq.isFinite());
+    // Full-scale floats boosted by 12 dB overflow between the bands.
+    std::vector<float> huge(480);
+    for (size_t i = 0; i < huge.size(); ++i) huge[i] = (i / 4) % 2 == 0 ? std::numeric_limits<float>::max() : -std::numeric_limits<float>::max();
+    run(eq, huge);
+    CHECK_FALSE(eq.isFinite());
+
+    eq.reset();
+    CHECK(eq.isFinite());
+    auto again = sine(1000.0, 0.1f, 4800);
+    run(eq, again);
+    for (const float y : again) REQUIRE(std::isfinite(y));
+    CHECK(rms(again, 2400, 4800) > 0.05);
+}
+
 TEST_CASE("DeEsser survives non-finite input and ignores a non-finite floor", "[voice]") {
     TestDeEsser deEsser;
     deEsser.setActivityFloorDb(std::numeric_limits<float>::quiet_NaN());

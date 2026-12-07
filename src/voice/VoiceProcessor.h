@@ -43,7 +43,9 @@ struct LearnStatus {
 //
 // Threading
 //  - processBlock() is the audio thread: it reads the parameters (atomics), never allocates,
-//    locks, logs or throws.
+//    locks, logs or throws. It takes non-finite input samples as silence and limits the others to
+//    +-kMaxSampleMagnitude; a module whose state still went non-finite is reset at the end of the
+//    block.
 //  - Everything else is the message thread's, except the parameter listener, which only records
 //    offsets (under a lock) and so tolerates being called from any thread. It is not real-time
 //    safe (it locks and may allocate): a host that changed parameters from inside its audio
@@ -204,6 +206,7 @@ private:
     static BusesProperties monoBuses();
     void parameterChanged(const juce::String& parameterId, float newValue) override;
     void prepareModules(double sampleRate);
+    void resetNonFiniteModules() noexcept; // audio thread, at the end of every block
     // Recomputes the settings from the preset, measures and volume, and writes the parameters.
     void recompute();
     void notifyStateChanged(); // to the host: a change of state that is not a parameter

@@ -25,7 +25,6 @@ constexpr float kMaxDeviationDb = 30.0f;
 constexpr float kClipDb = -0.5f;
 constexpr float kLowSnrDb = 15.0f;            // computeSettings() keeps the gate shallow below this
 constexpr float kToneNoteDb = 3.0f;           // a deviation worth a note (the EQ moves half of it)
-constexpr float kMaxSample = 1000.0f;
 
 juce::String text(const char* utf8) {
     return juce::String::fromUTF8(utf8);
@@ -38,10 +37,11 @@ juce::String dbText(float db) {
     return juce::String(rounded) + " dB";
 }
 
-// A sample as the analysis takes it: not finite counts as silence, and anything past +-1000 (60 dB
-// over full scale, junk from a broken plugin upstream) is limited so the filters stay finite.
+// A sample as the analysis takes it, as the processor does: not finite counts as silence, and
+// anything past +-1000 (60 dB over full scale, junk from a broken plugin upstream) is limited so the
+// filters stay finite.
 float clean(float x) noexcept {
-    return std::isfinite(x) ? std::clamp(x, -kMaxSample, kMaxSample) : 0.0f;
+    return sanitizeSample(x);
 }
 
 float levelDb(double meanSquare) noexcept {

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 
 namespace fixomic::voice {
 
@@ -13,6 +14,13 @@ constexpr float kDetectorTimeMs = 10.0f;
 
 int msToSamples(float ms, double sampleRate) noexcept {
     return std::max(0, static_cast<int>(std::lround(static_cast<double>(ms) * sampleRate / 1000.0)));
+}
+
+bool allFinite(std::initializer_list<float> values) noexcept {
+    for (const float v : values) {
+        if (!std::isfinite(v)) return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -30,6 +38,10 @@ void Gate::prepare(double sampleRate, int lookaheadSamples) {
 }
 
 void Gate::setParams(const GateParams& params) noexcept {
+    if (!allFinite({params.openDb, params.hysteresisDb, params.rangeDb, params.attackMs, params.holdMs,
+                    params.releaseMs})) {
+        return;
+    }
     params_ = params;
     params_.hysteresisDb = std::max(params_.hysteresisDb, 0.0f);
     rangeDb_ = std::min(params_.rangeDb, 0.0f);
@@ -49,6 +61,10 @@ void Gate::reset() noexcept {
     holdLeft_ = 0;
     fresh_ = true;
     snapToTarget();
+}
+
+bool Gate::isFinite() const noexcept {
+    return highpass_.isFinite() && meanSquare_.isFinite() && std::isfinite(gain_);
 }
 
 void Gate::snapToTarget() noexcept {
@@ -105,6 +121,7 @@ void PeakLimiter::prepare(double sampleRate, int lookaheadSamples) {
 }
 
 void PeakLimiter::setParams(const LimiterParams& params) noexcept {
+    if (!allFinite({params.ceilingDb, params.releaseMs})) return;
     params_ = params;
     ceiling_ = dbToGain(params_.ceilingDb);
     releaseCoefficient_ = onePoleCoefficient(params_.releaseMs, sampleRate_);
@@ -120,6 +137,10 @@ void PeakLimiter::reset() noexcept {
     boxSum_ = static_cast<double>(window_);
     gain_ = 1.0f;
     reductionDb_.store(0.0f, std::memory_order_relaxed);
+}
+
+bool PeakLimiter::isFinite() const noexcept {
+    return std::isfinite(gain_) && std::isfinite(boxSum_);
 }
 
 void PeakLimiter::process(float* io, int n) noexcept {
@@ -200,6 +221,10 @@ void Compressor::prepare(double sampleRate) {
 }
 
 void Compressor::setParams(const CompressorParams& params) noexcept {
+    if (!allFinite({params.thresholdDb, params.ratio, params.kneeDb, params.attackMs, params.releaseMs,
+                    params.makeupDb})) {
+        return;
+    }
     const bool wasIdle = fade_.idle(params_.on);
     params_ = params;
     attackCoefficient_ = onePoleCoefficient(params_.attackMs, sampleRate_);
@@ -220,6 +245,10 @@ void Compressor::settle() noexcept {
     makeup_ = params_.makeupDb;
     clear_ = true;
     reductionDb_.store(0.0f, std::memory_order_relaxed);
+}
+
+bool Compressor::isFinite() const noexcept {
+    return meanSquare_.isFinite() && std::isfinite(gr_) && std::isfinite(makeup_);
 }
 
 void Compressor::process(float* io, int n) noexcept {

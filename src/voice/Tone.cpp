@@ -111,6 +111,11 @@ void Equalizer::stepSmoothing() noexcept {
     converged_ = done;
 }
 
+bool Equalizer::isFinite() const noexcept {
+    return highpass_.isFinite() && body_.isFinite() && mud_.isFinite() && presence_.isFinite() && air_.isFinite() &&
+           std::all_of(current_.begin(), current_.end(), [](float v) { return std::isfinite(v); });
+}
+
 void Equalizer::process(float* io, int n) noexcept {
     fresh_ = false;
     if (fade_.idle(params_.on)) {
@@ -184,6 +189,10 @@ void DeEsser::settle() noexcept {
     reduction_ = 0.0f;
     clear_ = true;
     reductionDb_.store(0.0f, std::memory_order_relaxed);
+}
+
+bool DeEsser::isFinite() const noexcept {
+    return split_.isFinite() && allLevel_.isFinite() && highLevel_.isFinite() && std::isfinite(reduction_);
 }
 
 void DeEsser::process(float* io, int n) noexcept {

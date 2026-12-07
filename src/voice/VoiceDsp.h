@@ -17,6 +17,17 @@ float gainToDb(float gain) noexcept;
 // timeMs <= 0 gives 1 (no smoothing).
 float onePoleCoefficient(float timeMs, double sampleRate) noexcept;
 
+// The largest sample magnitude the voice processor lets in: 60 dB over full scale, beyond any real
+// signal (junk from a broken plugin upstream), yet small enough that its square, and any gain the
+// modules can apply to it, stay finite.
+inline constexpr float kMaxSampleMagnitude = 1000.0f;
+
+// A sample as the voice processor takes it: a non-finite one is silence, anything past
+// +-kMaxSampleMagnitude is limited to it.
+inline float sanitizeSample(float x) noexcept {
+    return std::isfinite(x) ? std::clamp(x, -kMaxSampleMagnitude, kMaxSampleMagnitude) : 0.0f;
+}
+
 enum class SvfShape { lowpass, bandpass, highpass, bell, lowShelf, highShelf };
 
 // Zero-delay-feedback state variable filter (trapezoidal integration, after Andrew Simper's
@@ -47,6 +58,10 @@ public:
 
     // The damping k (1 / Q, or 1 / (Q * A) for a bell) the filter currently uses.
     float k() const noexcept { return k_; }
+
+    // False once the filter state has gone non-finite (fed inf, or overflowed): it stays so until
+    // reset().
+    bool isFinite() const noexcept { return std::isfinite(ic1_) && std::isfinite(ic2_); }
 
 private:
     SvfShape shape_ = SvfShape::lowpass;
@@ -92,6 +107,9 @@ public:
     // Updates the mean with x and returns it.
     float process(float x) noexcept;
     float value() const noexcept { return value_; }
+    // False once the mean has gone non-finite (a sample whose square overflows, about 1.8e19): it
+    // stays so until reset().
+    bool isFinite() const noexcept { return std::isfinite(value_); }
 
 private:
     float coefficient_ = 1.0f;

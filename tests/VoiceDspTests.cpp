@@ -200,6 +200,36 @@ TEST_CASE("DelayLine returns the sample from delay samples ago", "[voice]") {
     for (int i = 0; i < 300; ++i) CHECK(line.push(0.0f, kDelay) == 0.0f);
 }
 
+TEST_CASE("MeanSquare and Svf say when their state is no longer finite", "[voice]") {
+    MeanSquare ms;
+    ms.setTime(10.0f, kFs);
+    CHECK(ms.isFinite());
+    ms.process(1.0e20f); // finite, but its square overflows
+    ms.process(0.1f);    // inf - inf: NaN from here on
+    CHECK_FALSE(ms.isFinite());
+    ms.reset();
+    CHECK(ms.isFinite());
+
+    Svf svf;
+    svf.setup(SvfShape::highpass, kFs, 100.0f, 0.707f);
+    CHECK(svf.isFinite());
+    svf.process(std::numeric_limits<float>::infinity());
+    CHECK_FALSE(svf.isFinite());
+    svf.reset();
+    CHECK(svf.isFinite());
+    CHECK(std::isfinite(svf.process(0.5f)));
+}
+
+TEST_CASE("sanitizeSample silences non-finite samples and limits huge ones", "[voice]") {
+    CHECK(sanitizeSample(0.25f) == 0.25f);
+    CHECK(sanitizeSample(-999.0f) == -999.0f);
+    CHECK(sanitizeSample(1.0e20f) == kMaxSampleMagnitude);
+    CHECK(sanitizeSample(-std::numeric_limits<float>::max()) == -kMaxSampleMagnitude);
+    CHECK(sanitizeSample(std::numeric_limits<float>::quiet_NaN()) == 0.0f);
+    CHECK(sanitizeSample(-std::numeric_limits<float>::infinity()) == 0.0f);
+    CHECK(kMaxSampleMagnitude == 1000.0f);
+}
+
 TEST_CASE("MeanSquare settles to the mean square of a sine", "[voice]") {
     MeanSquare ms;
     ms.setTime(10.0f, kFs);

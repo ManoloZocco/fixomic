@@ -242,7 +242,10 @@ void VoiceProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 
     float* io = buffer.getWritePointer(0);
     inputDb_.store(gainToDb(peakOf(io, n)), std::memory_order_relaxed);
-    if (capture_.load(std::memory_order_relaxed) != nullptr) captureInput(io, n);
+    if (capture_.load(std::memory_order_relaxed) != nullptr) captureInput(io, n); // raw: analyzeLearn cleans it
+    // NaN / inf are silence and nothing past +-1000 gets in: the square of a larger finite sample
+    // could overflow a detector.
+    for (int i = 0; i < n; ++i) io[i] = sanitizeSample(io[i]);
 
     gate_.process(io, n);
     eq_.process(io, n);
@@ -250,12 +253,23 @@ void VoiceProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     ess_.setActivityFloorDb(gate_.closeDb());
     ess_.process(io, n);
     lim_.process(io, n);
+    resetNonFiniteModules();
 
     outputDb_.store(gainToDb(peakOf(io, n)), std::memory_order_relaxed);
 
     for (int channel = 1; channel < channels; ++channel) {
         std::memcpy(buffer.getWritePointer(channel), io, static_cast<size_t>(n) * sizeof(float));
     }
+}
+
+void VoiceProcessor::resetNonFiniteModules() noexcept {
+    // Spec section 2: a non-finite internal state is cleared by the next block. A few comparisons
+    // per module; reset() never allocates.
+    if (!gate_.isFinite()) gate_.reset();
+    if (!eq_.isFinite()) eq_.reset();
+    if (!comp_.isFinite()) comp_.reset();
+    if (!ess_.isFinite()) ess_.reset();
+    if (!lim_.isFinite()) lim_.reset();
 }
 
 VoiceProcessor::Meters VoiceProcessor::meters() const noexcept {
