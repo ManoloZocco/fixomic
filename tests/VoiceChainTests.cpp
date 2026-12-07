@@ -85,3 +85,28 @@ TEST_CASE("voiceProcessors lists the Voce slots, skipping other plugins", "[voic
     auto* second = addVoice(chain);
     CHECK(voiceProcessors(chain) == std::vector<VoiceProcessor*>{first, second});
 }
+
+TEST_CASE("anyVoiceLearning over a list answers like the chain's", "[voice][chain]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    PluginChain chain;
+    chain.prepare(48000.0, kBlock);
+    CHECK_FALSE(anyVoiceLearning(std::vector<VoiceProcessor*>{}));
+    addVoice(chain);
+    auto* second = addVoice(chain);
+    const auto voices = voiceProcessors(chain);
+    CHECK_FALSE(anyVoiceLearning(voices));
+    second->startLearn();
+    CHECK(anyVoiceLearning(voices));
+    CHECK(anyVoiceLearning(voices) == anyVoiceLearning(chain));
+    second->cancelLearn();
+    CHECK_FALSE(anyVoiceLearning(voices));
+}
+
+// The microphone fixomic Voce is told about: with no device configured there is no microphone, so
+// the channel left in the config means nothing and the key is the unnamed one.
+TEST_CASE("micKeyFor names no microphone when no device is configured", "[voice][chain]") {
+    CHECK(micKeyFor("", 0) == MicKey{});
+    CHECK(micKeyFor("", 1) == MicKey{});
+    CHECK(micKeyFor("BuiltInMicrophoneDevice", 0) == MicKey{"BuiltInMicrophoneDevice", 0});
+    CHECK(micKeyFor("AppleUSBAudioEngine:Focusrite", 1) == MicKey{"AppleUSBAudioEngine:Focusrite", 1});
+}

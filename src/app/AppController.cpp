@@ -179,11 +179,12 @@ void AppController::handleServiceRestart() {
 
 void AppController::updateDemand() { engine_.onDemandChanged(appDemand_ || learnDemand_); }
 
-void AppController::updateVoiceMicrophones() {
-    const auto voices = voice::voiceProcessors(chain_);
+void AppController::updateVoiceMicrophones() { updateVoiceMicrophones(voice::voiceProcessors(chain_)); }
+
+void AppController::updateVoiceMicrophones(const std::vector<voice::VoiceProcessor*>& voices) {
     if (voices.empty()) return;   // no HAL reads for a volume nobody uses
     const auto volume = inputVolume();
-    const voice::MicKey key{config_.inputDeviceUid, config_.inputChannel};
+    const auto key = voice::micKeyFor(config_.inputDeviceUid, config_.inputChannel);
     const std::optional<float> volumeDb = volume ? volume->decibels : std::nullopt;
     for (auto* voice : voices) voice->setMicrophone(key, config_.inputDeviceName, volumeDb);
 }
@@ -191,13 +192,15 @@ void AppController::updateVoiceMicrophones() {
 void AppController::timerCallback() {
     engine_.tick();
     chain_.collectGarbage();
+    // One pass over the chain for both Voce checks below (the list is not kept past this call).
+    const auto voices = voice::voiceProcessors(chain_);
     // "Impara" needs the microphone open before anything reads fixomic Mic. Asked only on a change; the
     // request falls when the learning ends or its slot goes away.
-    if (const bool learning = voice::anyVoiceLearning(chain_); learning != learnDemand_) {
+    if (const bool learning = voice::anyVoiceLearning(voices); learning != learnDemand_) {
         learnDemand_ = learning;
         updateDemand();
     }
-    updateVoiceMicrophones();   // the volume may have changed elsewhere
+    updateVoiceMicrophones(voices);   // the volume may have changed elsewhere
     // The open IO's latency counts the AEC only once it processes (from the first blocks after the
     // open, or never without a reference): a model change for the panel's latency row.
     if (const bool aecActive = backend_.ioOpen() && graph_.aecActive(); aecActive != aecActive_) {

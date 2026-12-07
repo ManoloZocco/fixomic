@@ -12,9 +12,15 @@ std::vector<VoiceProcessor*> voiceProcessors(const PluginChain& chain) {
     return voices;
 }
 
-bool anyVoiceLearning(const PluginChain& chain) {
-    const auto voices = voiceProcessors(chain);
+bool anyVoiceLearning(const PluginChain& chain) { return anyVoiceLearning(voiceProcessors(chain)); }
+
+bool anyVoiceLearning(const std::vector<VoiceProcessor*>& voices) {
     return std::any_of(voices.begin(), voices.end(), [](const VoiceProcessor* voice) { return voice->isLearning(); });
+}
+
+MicKey micKeyFor(const juce::String& deviceUid, int channel) {
+    if (deviceUid.isEmpty()) return MicKey{};
+    return MicKey{deviceUid, channel};
 }
 
 } // namespace fixomic::voice

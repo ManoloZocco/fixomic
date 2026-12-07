@@ -24,6 +24,10 @@
 
 namespace fixomic {
 
+namespace voice {
+class VoiceProcessor;
+}
+
 // The running app: owns the config, the plugin catalog and chain, the DSP graph and the on-demand
 // engine, and wires the platform events (demand on fixomic Mic, device list, default output,
 // wake, device lost, Core Audio restarted) into the engine.
@@ -217,8 +221,10 @@ private:
     void restoreChain();        // the chain from config_, guarded by the restore marker
     void findInputVolume();     // volumeTarget_ for the configured microphone and channel
     // Tells every fixomic Voce in the chain (bypassed ones too) the configured microphone and its input
-    // volume. Cheap when nothing changed: VoiceProcessor::setMicrophone is idempotent.
+    // volume. Cheap when nothing changed: VoiceProcessor::setMicrophone is idempotent. The second form
+    // takes the list voice::voiceProcessors() returned (the timer's one pass over the chain).
     void updateVoiceMicrophones();
+    void updateVoiceMicrophones(const std::vector<voice::VoiceProcessor*>& voices);
     // The engine's demand: something reads fixomic Mic, or a fixomic Voce is learning (it needs the
     // microphone open before anything else does).
     void updateDemand();
