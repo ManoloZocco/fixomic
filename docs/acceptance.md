@@ -409,10 +409,10 @@ Il piano e le scelte sono in `docs/superpowers/specs/2026-12-07-fixomic-voce-des
 
 | Prova | Obiettivo | Esito |
 |---|---|---|
-| CPU di un'istanza, 48 kHz mono, tutti i moduli accesi | sotto l'1% di un core M1 | ✅ 07/12: **0,32%** di un core (0,192 s per 60 s di audio) |
+| CPU di un'istanza, 48 kHz mono, tutti i moduli accesi | sotto l'1% di un core M1 | ✅ 07/12: **0,32%** di un core (0,19–0,20 s per 60 s di audio) |
 | Latenza dichiarata | 144 campioni (3,0 ms), costanti con i moduli accesi o spenti | ✅ test `VoiceProcessor reports 144 samples of latency at 48 kHz` |
 | Thread audio | nessuna allocazione in `processBlock`, uscita finita e mai oltre il tetto anche con ingressi estremi | ✅ test `[voice]`: `VoiceProcessor does not allocate while processing` e `VoiceProcessor output stays finite and under the ceiling` |
-| Test automatici | tutti verdi | ✅ `./build/fixomic_tests "~[hardware]"`, vedi sotto |
+| Test automatici | tutti verdi | ✅ 07/12, dopo le correzioni della revisione finale: `./build/fixomic_tests "~[hardware]"`, 356 casi e 763.075 asserzioni, tutti verdi |
 | Ascolto a orecchio, «Impara» con il microfono vero, editor sullo schermo del portatile | giudizio dell'autore | da fare dall'utente: `.superpowers/PER-TE.md` |
 
 ### CPU
@@ -424,7 +424,7 @@ base tra 126 e 214 Hz con vibrato, sillabe a circa 4 al secondo con pause tra le
 si chiude), scoppi di "s" (il de-esser) e un "p" a inizio di frasi alterne (il limitatore), frasi da piano a
 forte (il compressore), e rumore di stanza a −60 dBFS sotto tutto. Una prima passata senza cronometro
 controlla che il segnale raggiunga ogni modulo: il gate si apre 22 volte e si chiude 21, e le riduzioni
-massime sono 11,6 dB (compressore), 5,9 dB (de-esser) e 8,9 dB (limitatore). Il test passa solo con la quota
+massime sono 11,6 dB (compressore), 5,9 dB (de-esser) e 9,1 dB (limitatore). Il test passa solo con la quota
 di un core sotto 0,01. Il tempo comprende solo l'elaborazione dei blocchi, non la generazione del segnale.
 
 ```sh
@@ -433,13 +433,22 @@ cmake --build build-bench --target fixomic_tests
 ./build-bench/fixomic_tests "[voice-bench]"
 ```
 
-**Esito.** ✅ 07/12/2026, tre esecuzioni di fila:
+**Esito.** ✅ 07/12/2026. Con il codice definitivo, dopo le correzioni della revisione finale,
+quattro esecuzioni di fila, la prima subito dopo la build (la riga del segnale, uguale in tutte, è
+riportata una volta):
 
 ```
-fixomic Voce CPU: 60.0 s of audio processed in 0.192 s = 0.319% of one core
-fixomic Voce CPU: 60.0 s of audio processed in 0.192 s = 0.320% of one core
-fixomic Voce CPU: 60.0 s of audio processed in 0.192 s = 0.320% of one core
+fixomic Voce signal: gate opened 22 times and closed 21 times; largest reduction: compressor 11.6 dB, de-esser 5.9 dB, limiter 9.1 dB
+fixomic Voce CPU: 60.0 s of audio processed in 0.199 s = 0.331% of one core
+fixomic Voce CPU: 60.0 s of audio processed in 0.195 s = 0.325% of one core
+fixomic Voce CPU: 60.0 s of audio processed in 0.190 s = 0.317% of one core
+fixomic Voce CPU: 60.0 s of audio processed in 0.191 s = 0.318% of one core
 ```
+
+Prima delle correzioni, quattro esecuzioni: 0,323% la prima, poi 0,319%, 0,320% e 0,320%. Le correzioni
+non hanno spostato la cifra; nel segnale di prova è cambiata solo la riduzione massima del limitatore,
+da 8,9 a 9,1 dB, perché il de-esser ora guarda il livello all'ingresso del plugin. Con il Mac molto carico
+(carico medio fra 14 e 22 su 8 core) la stessa build ha dato fra 0,33% e 0,45%.
 
 Misurato **su questo Mac di sviluppo**: MacBook Air (`MacBookAir10,1`), Apple M1, 8 core, 8 GB, macOS
 27.2, build Release (`-DCMAKE_BUILD_TYPE=Release`). È la macchina di riferimento dell'obiettivo (un M1 con
