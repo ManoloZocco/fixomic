@@ -186,9 +186,15 @@ std::vector<juce::String> notesFor(const Measures& m) {
 
 } // namespace
 
-juce::String learnNoAudioMessage() {
-    return text("Non arriva audio a fixomic Voce: controlla il microfono e che fixomic e fixomic Voce non siano in "
-                "bypass.");
+juce::String learnNoAudioMessage(const juce::String& reason) {
+    const juce::String why = reason.trim();
+    if (why.isEmpty()) {
+        return text("Non arriva audio a fixomic Voce: controlla il microfono e che fixomic e fixomic Voce non siano "
+                    "in bypass.");
+    }
+    const bool ended = why.endsWithChar('.') || why.endsWithChar('!') || why.endsWithChar('?') ||
+                       why.endsWith(text("\xe2\x80\xa6"));
+    return text("Non arriva audio a fixomic Voce. ") + why + (ended ? juce::String() : juce::String("."));
 }
 
 LearnOutcome analyzeLearn(const float* silence, int silenceSamples, const float* speech, int speechSamples,

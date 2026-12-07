@@ -52,6 +52,9 @@ LearnOutcome analyzeLearn(const float* silence, int silenceSamples, const float*
                           double sampleRate);
 
 // Why Learn fails when no audio arrives (Italian, for the user): VoiceProcessor's timeout says the same.
-juce::String learnNoAudioMessage();
+// With a reason (why the app knows no audio can come, such as the engine's state as the panel shows
+// it), "Non arriva audio a fixomic Voce." followed by the reason as a sentence of its own, instead of
+// the general advice.
+juce::String learnNoAudioMessage(const juce::String& reason = {});
 
 } // namespace fixomic::voice

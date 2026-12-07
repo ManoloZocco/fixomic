@@ -1098,6 +1098,38 @@ TEST_CASE("Learn fails when no audio arrives", "[voice]") {
               juce::String::fromUTF8("Non ti ho sentito abbastanza: riprova più vicino al microfono."));
         CHECK_FALSE(p->currentMeasures().has_value());
     }
+    // Spec section 4: when the microphone does not start within 5 s, Learn says why (the engine's
+    // state). The app tells the processor while it waits.
+    SECTION("the reason the app gives is the message's second sentence") {
+        p->startLearn();
+        p->setNoAudioReason("Questo microfono non supporta 48 kHz");
+        now += 5.0;
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().phase == LearnPhase::failed);
+        CHECK(p->learnStatus().message == "Non arriva audio a fixomic Voce. Questo microfono non supporta 48 kHz.");
+    }
+    SECTION("a reason that ends a sentence gets no second full stop") {
+        p->startLearn();
+        p->setNoAudioReason(juce::String::fromUTF8("Errore \xe2\x80\x94 Impossibile avviare l'audio."));
+        now += 5.0;
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().message ==
+              juce::String::fromUTF8("Non arriva audio a fixomic Voce. Errore \xe2\x80\x94 Impossibile avviare l'audio."));
+    }
+    SECTION("no reason, or one left from an earlier Learn: the message of today") {
+        p->startLearn();
+        p->setNoAudioReason("Driver non installato");
+        p->setNoAudioReason({});
+        now += 5.0;
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().message == kNoAudio);
+
+        p->setNoAudioReason("Driver non installato"); // after the failure: about nothing now
+        p->startLearn();                               // a new Learn starts without a reason
+        now += 5.0;
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().message == kNoAudio);
+    }
 }
 
 TEST_CASE("Learn's own timer moves it on, and runs only while learning", "[voice]") {

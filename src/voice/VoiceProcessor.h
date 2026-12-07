@@ -125,6 +125,10 @@ public:
     LearnStatus learnStatus() const;
     // From waitingForAudio to analyzing: the engine must keep the microphone open.
     bool isLearning() const;
+    // Why no audio may reach this plugin, as the app knows it (the engine's state, in the panel's
+    // Italian words; "" for nothing known). If Learn gives up waiting for audio, its message says it
+    // (learnNoAudioMessage). The app sets it while a Learn runs; startLearn() clears it.
+    void setNoAudioReason(const juce::String& reason);
 
     // Tests: the clock the timeouts use (seconds, monotonic); the timer's work done on demand (with
     // waitForAnalysis, a running analysis is waited for and applied in the same call); shorter
@@ -274,6 +278,7 @@ private:
     MicKey learnKey_;
     juce::String learnName_;
     std::optional<float> learnVolumeDb_;
+    juce::String noAudioReason_;
     double learnSilenceSeconds_ = kLearnSilenceSeconds;
     double learnSpeechSeconds_ = kLearnSpeechSeconds;
     double learnSampleRate_ = 48000.0;

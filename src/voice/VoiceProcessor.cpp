@@ -569,6 +569,7 @@ void VoiceProcessor::stopLearn(LearnPhase phase, const juce::String& message) {
 void VoiceProcessor::startLearn() {
     stopLearn(LearnPhase::idle, {});
     undo_.reset();
+    noAudioReason_.clear(); // the app tells this Learn's own
 
     {
         const juce::ScopedLock lock(stateLock_);
@@ -624,6 +625,10 @@ LearnStatus VoiceProcessor::learnStatus() const {
     return status;
 }
 
+void VoiceProcessor::setNoAudioReason(const juce::String& reason) {
+    noAudioReason_ = reason;
+}
+
 bool VoiceProcessor::isLearning() const {
     switch (learn_.phase) {
         case LearnPhase::waitingForAudio:
@@ -659,7 +664,7 @@ void VoiceProcessor::updateLearn(bool waitForAnalysis) {
             learnLastProgress_ = now;
         } else if (now - learnLastProgress_ >= kLearnAudioTimeoutSeconds) {
             // No audio since the start, or the audio stopped (bypass, engine stopped, device gone).
-            stopLearn(LearnPhase::failed, learnNoAudioMessage());
+            stopLearn(LearnPhase::failed, learnNoAudioMessage(noAudioReason_));
             return;
         }
 
