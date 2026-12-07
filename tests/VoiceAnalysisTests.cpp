@@ -52,6 +52,8 @@ juce::String allNotes(const LearnOutcome& outcome) {
 }
 
 const juce::String kNotEnough = juce::String::fromUTF8("Non ti ho sentito abbastanza: riprova più vicino al microfono.");
+const juce::String kNoAudio = juce::String::fromUTF8(
+    "Non arriva audio a fixomic Voce: controlla il microfono e che fixomic e fixomic Voce non siano in bypass.");
 
 } // namespace
 
@@ -151,11 +153,14 @@ TEST_CASE("analyzeLearn fails without enough speech", "[voice]") {
         CHECK_FALSE(outcome.ok);
         CHECK(outcome.failure == kNotEnough);
     }
-    SECTION("digital silence, nothing at all, junk") {
-        const std::vector<float> zeros(static_cast<size_t>(samples(10.0, fs)), 0.0f);
-        CHECK(analyze(zeros, zeros, fs).failure == kNotEnough);
-        CHECK(analyzeLearn(nullptr, 0, nullptr, 0, fs).failure == kNotEnough);
-        CHECK(analyzeLearn(nullptr, 100, nullptr, -5, fs).failure == kNotEnough);
+    SECTION("digital silence, then a reading of room noise only") {
+        const auto speech = signals::pinkNoise(samples(10.0, fs), -60.0f, 4, fs);
+        const std::vector<float> zeros(static_cast<size_t>(samples(3.0, fs)), 0.0f);
+        CHECK(analyze(zeros, speech, fs).failure == kNotEnough); // audio arrives, but no voice
+    }
+    SECTION("nothing at all, junk") {
+        CHECK_FALSE(analyzeLearn(nullptr, 0, nullptr, 0, fs).ok);
+        CHECK_FALSE(analyzeLearn(nullptr, 100, nullptr, -5, fs).ok);
         signals::Reading options;
         const auto speech = signals::reading(samples(10.0, fs), options);
         CHECK_FALSE(analyze(silence, speech, 0.0).ok);
@@ -171,6 +176,54 @@ TEST_CASE("analyzeLearn fails without enough speech", "[voice]") {
                         m.presenceDevDb, m.airDevDb, m.speechSeconds}) {
             CHECK(std::isfinite(v));
         }
+    }
+}
+
+TEST_CASE("analyzeLearn leaves digital silence out of its measures", "[voice]") {
+    // Frames of exact zeros (a device warming up, a plugin upstream starting) are not room noise: as
+    // -120 dB they would pull the noise down to the floor and make every frame of the reading speech.
+    const double fs = 48000.0;
+    signals::Reading options;
+    const auto speech = signals::reading(samples(10.0, fs), options);
+    const auto zerosThen = [&](double zeroSeconds, double seconds, float noiseDb, unsigned seed) {
+        auto x = signals::pinkNoise(samples(seconds, fs), noiseDb, seed, fs);
+        std::fill_n(x.begin(), samples(zeroSeconds, fs), 0.0f);
+        return x;
+    };
+
+    SECTION("half a second of zeros before the room noise") {
+        const auto outcome = analyze(zerosThen(0.5, 3.0, -60.0f, 31), speech, fs);
+        INFO(allNotes(outcome));
+        REQUIRE(outcome.ok);
+        CHECK(outcome.measures.noiseDb == Approx(-60.0f).margin(2.0));
+        CHECK(outcome.measures.speechDb == Approx(-28.0f).margin(2.0));
+        CHECK(outcome.measures.speechSeconds < 9.0f); // the pauses are not speech
+    }
+    SECTION("a second of zeros at the start of the reading") {
+        auto late = speech;
+        std::fill_n(late.begin(), samples(1.0, fs), 0.0f);
+        const auto outcome = analyze(signals::pinkNoise(samples(3.0, fs), -60.0f, 32, fs), late, fs);
+        REQUIRE(outcome.ok);
+        CHECK(outcome.measures.noiseDb == Approx(-60.0f).margin(2.0));
+    }
+    SECTION("under a second of room noise: the pauses of the reading decide") {
+        // 2.5 s of zeros, then half a second of a quieter noise than the one in the reading's pauses
+        const auto outcome = analyze(zerosThen(2.5, 3.0, -70.0f, 33), speech, fs);
+        REQUIRE(outcome.ok);
+        CHECK(outcome.measures.noiseDb == Approx(-60.0f).margin(2.0));
+    }
+    SECTION("a capture of digital silence means no audio arrives") {
+        const std::vector<float> zeros(static_cast<size_t>(samples(3.0, fs)), 0.0f);
+        const std::vector<float> zeroReading(static_cast<size_t>(samples(10.0, fs)), 0.0f);
+        auto outcome = analyze(zeros, zeroReading, fs);
+        CHECK_FALSE(outcome.ok);
+        CHECK(outcome.failure == kNoAudio);
+        // so is a reading of digital silence after some room noise, and values far under -120 dBFS
+        outcome = analyze(signals::pinkNoise(samples(3.0, fs), -60.0f, 34, fs), zeroReading, fs);
+        CHECK(outcome.failure == kNoAudio);
+        std::vector<float> dust(zeroReading.size());
+        for (size_t i = 0; i < dust.size(); ++i) dust[i] = (i % 2 == 0 ? 1.0e-8f : -1.0e-8f); // -160 dBFS
+        CHECK(analyze(zeros, dust, fs).failure == kNoAudio);
     }
 }
 

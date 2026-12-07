@@ -3,10 +3,13 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <CoreFoundation/CoreFoundation.h>
+
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <thread>
 #include <vector>
@@ -723,19 +726,38 @@ std::vector<float> allParams(VoiceProcessor& p) {
     return values;
 }
 
+// The largest difference between two lists of parameter values. A parameter written again with the
+// same value may differ from its first value in the last bits (recompute() skips a change under
+// 1e-7 of the range), so "the same parameters" means under 1e-5 here: a step is 0.05 or more.
+float largestDifference(const std::vector<float>& a, const std::vector<float>& b) {
+    if (a.size() != b.size()) return std::numeric_limits<float>::infinity();
+    float largest = 0.0f;
+    for (size_t i = 0; i < a.size(); ++i) largest = std::max(largest, std::abs(a[i] - b[i]));
+    return largest;
+}
+
 int savedMicCount(VoiceProcessor& p) {
     const auto xml = juce::parseXML(saved(p));
     if (xml == nullptr || xml->getChildByName("Measures") == nullptr) return -1;
     return xml->getChildByName("Measures")->getNumChildElements();
 }
 
-// Runs a whole Learn on `input` with the fake clock moving along with the audio.
-void learnAll(VoiceProcessor& p, const std::vector<float>& input, double& now) {
-    p.startLearn();
-    feed(p, input, 0, input.size());
-    now += static_cast<double>(input.size()) / 48000.0;
-    p.pumpLearnForTesting();
+// Services the main run loop (JUCE's message queue on macOS, so its timers too) until `done` or
+// for at most `ms` milliseconds, as PluginCatalogTests does.
+bool pumpMessagesUntil(const std::function<bool()>& done, int ms) {
+    const auto end = juce::Time::getMillisecondCounter() + static_cast<juce::uint32>(ms);
+    while (!done() && juce::Time::getMillisecondCounter() < end) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    return done();
 }
+
+// Counts the changes of state that are not parameters, the ones PluginChain saves the config for.
+struct StateChangeCounter final : juce::AudioProcessorListener {
+    int count = 0;
+    void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+    void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails& details) override {
+        if (details.nonParameterStateChanged) ++count;
+    }
+};
 
 } // namespace
 
@@ -945,6 +967,16 @@ TEST_CASE("Learn fails when no audio arrives", "[voice]") {
         CHECK(p->learnStatus().message == kNoAudio);
         CHECK_FALSE(p->isLearning());
     }
+    SECTION("digital silence for the whole capture") {
+        const std::vector<float> zeros(48000 * 27 / 2, 0.0f); // 13.5 s
+        p->startLearn();
+        feed(*p, zeros, 0, zeros.size());
+        now += 13.5;
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().phase == LearnPhase::failed);
+        CHECK(p->learnStatus().message == kNoAudio);
+        CHECK_FALSE(p->currentMeasures().has_value());
+    }
     SECTION("a reading nobody hears") {
         const auto quiet = fixomic::test::pinkNoise(48000 * 27 / 2, -60.0f, 21); // 13.5 s
         p->startLearn();
@@ -956,6 +988,129 @@ TEST_CASE("Learn fails when no audio arrives", "[voice]") {
               juce::String::fromUTF8("Non ti ho sentito abbastanza: riprova più vicino al microfono."));
         CHECK_FALSE(p->currentMeasures().has_value());
     }
+}
+
+TEST_CASE("Learn's own timer moves it on, and runs only while learning", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    double now = 0.0;
+    p->setClockForTesting([&now] { return now; });
+    p->setMicrophone(MicKey{"mic-a", 0}, "Mic A", std::nullopt);
+    CHECK_FALSE(p->isLearnTimerRunningForTesting());
+
+    SECTION("no audio: it gives up by itself") {
+        p->startLearn();
+        CHECK(p->isLearnTimerRunningForTesting());
+        pumpMessagesUntil([] { return false; }, 200); // a few ticks
+        CHECK(p->learnStatus().phase == LearnPhase::waitingForAudio);
+        now += kLearnAudioTimeoutSeconds + 0.1;
+        CHECK(pumpMessagesUntil([&] { return !p->isLearning(); }, 3000));
+        CHECK(p->learnStatus().phase == LearnPhase::failed);
+        CHECK(p->learnStatus().message == kNoAudio);
+        CHECK_FALSE(p->isLearnTimerRunningForTesting());
+    }
+    SECTION("a whole Learn: the timer starts the analysis and applies its result") {
+        const auto input = learnInput();
+        p->startLearn();
+        feed(*p, input, 0, input.size());
+        now += 13.5;
+        CHECK(pumpMessagesUntil([&] { return !p->isLearning(); }, 10000));
+        INFO(p->learnStatus().message);
+        CHECK(p->learnStatus().phase == LearnPhase::done);
+        CHECK(p->currentMeasures().has_value());
+        CHECK_FALSE(p->isLearnTimerRunningForTesting());
+        p->undoLearn();
+        CHECK_FALSE(p->isLearnTimerRunningForTesting());
+    }
+    SECTION("cancelled") {
+        p->startLearn();
+        p->cancelLearn();
+        CHECK_FALSE(p->isLearnTimerRunningForTesting());
+    }
+}
+
+TEST_CASE("Undoing Learn gives back exactly the parameters from before, even if the volume drifted", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    double now = 0.0;
+    p->setClockForTesting([&now] { return now; });
+    const MicKey a{"mic-a", 0};
+    load(*p, stateXml("<Measures>" + micXml("mic-a", "Mic A", -50.0f, -20.0f, 0.0f, "-10") + "</Measures>"));
+    p->setMicrophone(a, "Mic A", -10.0f);
+    const auto before = allParams(*p);
+    const auto input = learnInput();
+
+    p->startLearn();
+    feed(*p, input, 0, 48000 * 5);
+    now += 5.0;
+    p->pumpLearnForTesting();
+    p->setMicrophone(a, "Mic A", -9.7f); // 0.3 dB: not enough to recompute
+    CHECK(largestDifference(allParams(*p), before) < 1.0e-5f);
+    feed(*p, input, 48000 * 5, input.size());
+    now += 8.5;
+    p->pumpLearnForTesting();
+    REQUIRE(p->learnStatus().phase == LearnPhase::done);
+    p->setMicrophone(a, "Mic A", -9.7f); // the next tick
+
+    SECTION("undone on the same microphone") {
+        p->undoLearn();
+        CHECK(largestDifference(allParams(*p), before) < 1.0e-5f);
+        p->setMicrophone(a, "Mic A", -9.7f); // and the ticks after it change nothing
+        CHECK(largestDifference(allParams(*p), before) < 1.0e-5f);
+        p->setMicrophone(a, "Mic A", -9.0f); // a real change of volume still counts
+        CHECK(largestDifference(allParams(*p), before) > 0.1f);
+    }
+    SECTION("undone after a switch to another microphone: the parameters stay those for it") {
+        p->setMicrophone(MicKey{"mic-b", 0}, "Mic B", -9.7f);
+        p->undoLearn();
+        const auto expected = computeSettings(PresetId::clearCall, nullptr, -9.7f); // B has no measures
+        for (const auto& spec : paramSpecs()) {
+            INFO(spec.id);
+            CHECK(param(*p, spec.id) == Approx(getValue(expected, spec.id)).margin(spec.step));
+        }
+    }
+}
+
+TEST_CASE("The host hears of every change of state that is not a parameter", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    StateChangeCounter counter;
+    auto p = makeProcessor();
+    double now = 0.0;
+    p->setClockForTesting([&now] { return now; });
+    p->addListener(&counter);
+    const MicKey a{"mic-a", 0};
+    const auto input = learnInput();
+
+    p->setPreset(PresetId::natural);
+    CHECK(counter.count == 1);
+    p->setMicrophone(a, "Mic A", -10.0f); // the first microphone: recomputed
+    CHECK(counter.count == 2);
+    p->setMicrophone(a, "Mic A", -10.2f); // nothing to recompute
+    CHECK(counter.count == 2);
+    p->setMicrophone(a, "Mic A", -11.0f);
+    CHECK(counter.count == 3);
+    p->setMicrophone(MicKey{"mic-b", 0}, "Mic B", -11.0f);
+    CHECK(counter.count == 4);
+    p->setMicrophone(a, "Mic A", -11.0f);
+    CHECK(counter.count == 5);
+
+    p->startLearn(); // a Learn that fails stores nothing
+    now += kLearnAudioTimeoutSeconds + 0.1;
+    p->pumpLearnForTesting();
+    REQUIRE(p->learnStatus().phase == LearnPhase::failed);
+    CHECK(counter.count == 5);
+
+    p->startLearn();
+    feed(*p, input, 0, input.size());
+    now += 13.5;
+    p->pumpLearnForTesting();
+    REQUIRE(p->learnStatus().phase == LearnPhase::done);
+    CHECK(counter.count == 6);
+    p->undoLearn();
+    CHECK(counter.count == 7);
+    p->undoLearn(); // nothing left to undo
+    CHECK(counter.count == 7);
+    p->removeListener(&counter);
 }
 
 TEST_CASE("Changing microphone cancels Learn", "[voice]") {

@@ -200,8 +200,10 @@ Un pulsante *Impara la mia voce* nell'editor.
 - **Microfono acceso solo per «Impara»**: se nessuna app usa fixomic Mic, «Impara» chiede al motore di
   aprire l'IO, come farebbe un'app (compare il pallino arancione), e lo rilascia alla fine con la stessa
   attesa di oggi. Se il microfono non parte entro 5 s, dice perché (lo stato del motore) e non misura nulla.
-- **Misure** (su frame di 20 ms):
-  - rumore di fondo `N`: 10° percentile del livello nel silenzio (e nei frame più bassi della lettura);
+- **Misure** (su frame di 20 ms; i frame di silenzio digitale, sotto −120 dBFS, come gli zeri di un
+  dispositivo che si avvia o di un plugin a monte che parte, non contano in nessuna misura):
+  - rumore di fondo `N`: 10° percentile del livello nel silenzio (e nei frame più bassi della lettura;
+    con meno di 1 s di silenzio vero, solo di questi);
   - voce `S`: mediana dei frame di parlato (frame oltre `N + 10 dB`), e picco;
   - sibilanti: distribuzione del rapporto banda alta / tutto il segnale nei frame di parlato;
   - timbro: spettro medio a terzi d'ottava del parlato, confrontato con lo spettro medio del parlato di
@@ -215,7 +217,8 @@ Un pulsante *Impara la mia voce* nell'editor.
     le sibilanti misurate servono solo per la nota del risultato e restano salvate;
   - EQ: correzione di metà della differenza dallo spettro medio, limitata a ±3 dB, su Corpo (solo tagli: non
     si gonfiano i bassi di una voce che ne ha pochi), Fango (solo tagli), Presenza e Aria (da −3 a +2 dB).
-- **Controlli**: meno di 3 s di parlato → «Non ti ho sentito abbastanza: riprova più vicino al microfono»;
+- **Controlli**: una lettura tutta di silenzio digitale → lo stesso messaggio di quando non arriva audio;
+  meno di 3 s di parlato → «Non ti ho sentito abbastanza: riprova più vicino al microfono»;
   voce a meno di 15 dB dal rumore → avviso e riduzione del gate limitata a −6 dB; picchi oltre −0,5 dBFS →
   «Il microfono satura: abbassane il volume nelle Impostazioni».
 - **Per microfono**: lo stato del plugin conserva le **misure** (non i parametri) per ogni microfono,

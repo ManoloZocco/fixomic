@@ -57,6 +57,9 @@ struct LearnStatus {
 //    audio and, once the buffer is full, runs analyzeLearn() on a std::thread; the result is applied
 //    on the message thread. The destructor joins that thread (the analysis is bounded: ~0.1 s of
 //    CPU for 13 s of audio).
+//  - A change of state that is not a parameter (setPreset(), a recompute in setMicrophone(), a Learn
+//    applied or undone) calls updateHostDisplay() with nonParameterStateChanged, on the message
+//    thread: PluginChain saves the configuration on it.
 //
 // Latency: the gate's look-ahead (2 ms) plus the limiter's (1 ms), whether the modules are on or off.
 class VoiceProcessor final : public juce::AudioPluginInstance, private juce::AudioProcessorValueTreeState::Listener {
@@ -100,16 +103,18 @@ public:
 
     // Starts listening: kLearnSilenceSeconds of room noise, then kLearnSpeechSeconds of reading,
     // taken from this plugin's input before any processing. Starts over if a Learn is already
-    // running, and forgets the undo of an earlier one. The result is stored for the microphone in use now (if none was named yet, for the
-    // unnamed MicKey{}) with the input volume last given to setMicrophone(); it replaces that
-    // microphone's measures, clears the user's offsets and recomputes the parameters. A
-    // setMicrophone() with another key before the result is applied fails it; changing preset
-    // meanwhile is fine. Loading a state (setStateInformation) ends it.
+    // running, and forgets the undo of an earlier one. The result is stored for the microphone in
+    // use now (if none was named yet, for the unnamed MicKey{}) with the input volume last given to
+    // setMicrophone(); it replaces that microphone's measures, clears the user's offsets and
+    // recomputes the parameters. A setMicrophone() with another key before the result is applied
+    // fails it; changing preset meanwhile is fine. Loading a state (setStateInformation) ends it.
     void startLearn();
     // Stops a Learn in progress (nothing is stored), or dismisses a finished one's result (the
     // measures stay, undoLearn() is no longer possible). Back to idle either way.
     void cancelLearn();
-    // After a successful Learn: puts back the preset, offsets and measures it replaced. Back to idle.
+    // After a successful Learn: puts back the preset, offsets and measures it replaced and, unless
+    // setMicrophone() has changed them since, the microphone and volume the parameters were computed
+    // for, so the parameters are exactly the ones from before. Back to idle.
     void undoLearn();
     LearnStatus learnStatus() const;
     // From waitingForAudio to analyzing: the engine must keep the microphone open.
@@ -118,10 +123,11 @@ public:
     // Tests: the clock the timeouts use (seconds, monotonic); the timer's work done on demand (with
     // waitForAnalysis, a running analysis is waited for and applied in the same call); shorter
     // parts for the next startLearn() (a small buffer is freed fast enough under AddressSanitizer
-    // for a write after the free to be caught).
+    // for a write after the free to be caught); whether the timer runs.
     void setClockForTesting(std::function<double()> nowSeconds);
     void pumpLearnForTesting(bool waitForAnalysis = true);
     void setLearnSecondsForTesting(double silenceSeconds, double speechSeconds);
+    bool isLearnTimerRunningForTesting() const { return learnTimer_.isTimerRunning(); }
 
     // ---- meters (any thread) -----------------------------------------------------------------
 
@@ -183,11 +189,16 @@ private:
         std::atomic<bool> finished{false};
         std::thread thread;
     };
-    // What a successful Learn replaced.
+    // What a successful Learn replaced, and the microphone and volume the settings were computed for
+    // before and after it.
     struct Undo {
         PresetId preset;
         Overrides overrides;
         std::vector<MicMeasures> measures;
+        std::optional<MicKey> keyBefore;
+        std::optional<float> volumeDbBefore;
+        std::optional<MicKey> keyAfter;
+        std::optional<float> volumeDbAfter;
     };
 
     static BusesProperties monoBuses();
@@ -195,6 +206,7 @@ private:
     void prepareModules(double sampleRate);
     // Recomputes the settings from the preset, measures and volume, and writes the parameters.
     void recompute();
+    void notifyStateChanged(); // to the host: a change of state that is not a parameter
     const Measures* measuresFor(const MicKey&) const; // stateLock_ held
 
     void captureInput(const float* input, int n) noexcept; // audio thread

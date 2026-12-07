@@ -15,11 +15,6 @@ constexpr float kVolumeChangeDb = 0.5f; // a smaller input volume change does no
 constexpr double kMaxTimeMs = 9.0e18;    // a saved time beyond this does not fit juce::Time's int64
 constexpr int kLearnTimerMs = 50;
 
-juce::String noAudioMessage() {
-    return juce::String::fromUTF8(
-        "Non arriva audio a fixomic Voce: controlla il microfono e che fixomic e fixomic Voce non siano in bypass.");
-}
-
 juce::String micChangedMessage() {
     return juce::String::fromUTF8("Il microfono è cambiato durante «Impara»: riprova.");
 }
@@ -287,6 +282,7 @@ void VoiceProcessor::setPreset(PresetId id) {
         overrides_.clear();
     }
     recompute();
+    notifyStateChanged();
 }
 
 bool VoiceProcessor::isModified() const {
@@ -341,7 +337,14 @@ void VoiceProcessor::setMicrophone(const MicKey& key, const juce::String& name, 
             currentVolumeDb_ = volumeDb; // the volume the settings are computed for
         }
     }
-    if (changed) recompute();
+    if (changed) {
+        recompute();
+        notifyStateChanged();
+    }
+}
+
+void VoiceProcessor::notifyStateChanged() {
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
 }
 
 void VoiceProcessor::recompute() {
@@ -566,10 +569,18 @@ void VoiceProcessor::undoLearn() {
         preset_ = undo_->preset;
         overrides_ = std::move(undo_->overrides);
         measures_ = std::move(undo_->measures);
+        // The volume (and, if none was named, the microphone) the parameters were computed for, so
+        // they come back exactly and setMicrophone() compares with the right one, unless it has moved
+        // on since: then the current ones describe the device in use.
+        if (currentKey_ == undo_->keyAfter && currentVolumeDb_ == undo_->volumeDbAfter) {
+            currentKey_ = undo_->keyBefore;
+            currentVolumeDb_ = undo_->volumeDbBefore;
+        }
     }
     undo_.reset();
     stopLearn(LearnPhase::idle, {});
     recompute();
+    notifyStateChanged();
 }
 
 LearnStatus VoiceProcessor::learnStatus() const {
@@ -615,7 +626,7 @@ void VoiceProcessor::updateLearn(bool waitForAnalysis) {
             learnLastProgress_ = now;
         } else if (now - learnLastProgress_ >= kLearnAudioTimeoutSeconds) {
             // No audio since the start, or the audio stopped (bypass, engine stopped, device gone).
-            stopLearn(LearnPhase::failed, noAudioMessage());
+            stopLearn(LearnPhase::failed, learnNoAudioMessage());
             return;
         }
 
@@ -676,7 +687,7 @@ void VoiceProcessor::applyLearn(const LearnOutcome& outcome) {
     measures.when = juce::Time::getCurrentTime();
     {
         const juce::ScopedLock lock(stateLock_);
-        undo_ = Undo{preset_, overrides_, measures_};
+        undo_ = Undo{preset_, overrides_, measures_, currentKey_, currentVolumeDb_, {}, {}};
         const auto same = std::find_if(measures_.begin(), measures_.end(),
                                        [this](const MicMeasures& m) { return m.key == learnKey_; });
         if (same != measures_.end()) {
@@ -688,6 +699,8 @@ void VoiceProcessor::applyLearn(const LearnOutcome& outcome) {
         overrides_.clear();
         if (!currentKey_.has_value()) currentKey_ = learnKey_;
         currentVolumeDb_ = receivedVolumeDb_; // recompute for exactly the volume in use now
+        undo_->keyAfter = currentKey_;
+        undo_->volumeDbAfter = currentVolumeDb_;
     }
     learnTimer_.stopTimer();
     learn_ = LearnStatus{};
@@ -695,6 +708,7 @@ void VoiceProcessor::applyLearn(const LearnOutcome& outcome) {
     learn_.progress = 1.0f;
     learn_.notes = outcome.notes;
     recompute();
+    notifyStateChanged();
 }
 
 } // namespace fixomic::voice

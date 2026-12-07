@@ -11,7 +11,8 @@ namespace fixomic::voice {
 namespace {
 
 constexpr double kFrameSeconds = 0.02;
-constexpr float kFloorDb = -120.0f;           // level of a frame of digital silence
+constexpr float kFloorDb = -120.0f;           // level of a frame of digital silence (and of anything quieter)
+constexpr double kMinRoomNoiseSeconds = 1.0;  // less room noise than this: the reading's pauses decide the noise
 constexpr float kSpeechOverNoiseDb = 10.0f;   // a speech frame is this far over the noise
 constexpr float kMinSpeechSeconds = 3.0f;
 constexpr float kSibilanceHz = 5000.0f;       // the de-esser's detector: highpass at 5 kHz, Q 0.707
@@ -74,10 +75,21 @@ float percentile(std::vector<float> values, double p) {
     return static_cast<float>(values[below] + t * (values[above] - values[below]));
 }
 
-LearnOutcome failed() {
+LearnOutcome failed(const juce::String& why = text("Non ti ho sentito abbastanza: riprova più vicino al microfono.")) {
     LearnOutcome outcome;
-    outcome.failure = text("Non ti ho sentito abbastanza: riprova più vicino al microfono.");
+    outcome.failure = why;
     return outcome;
+}
+
+// The frames that are not digital silence (exact zeros, or under -120 dBFS): a device warming up or
+// a plugin upstream starting is not room noise, and its -120 dB would drag the noise to the floor.
+std::vector<float> audible(const std::vector<float>& levels) {
+    std::vector<float> kept;
+    kept.reserve(levels.size());
+    for (float level : levels) {
+        if (level > kFloorDb) kept.push_back(level);
+    }
+    return kept;
 }
 
 // Third-octave filter bank: per band two Svf bandpass sections at Q 4.32 in series. One section
@@ -174,6 +186,11 @@ std::vector<juce::String> notesFor(const Measures& m) {
 
 } // namespace
 
+juce::String learnNoAudioMessage() {
+    return text("Non arriva audio a fixomic Voce: controlla il microfono e che fixomic e fixomic Voce non siano in "
+                "bypass.");
+}
+
 LearnOutcome analyzeLearn(const float* silence, int silenceSamples, const float* speech, int speechSamples,
                           double sampleRate) {
     try {
@@ -181,16 +198,18 @@ LearnOutcome analyzeLearn(const float* silence, int silenceSamples, const float*
         const int frame = std::max(1, static_cast<int>(std::lround(kFrameSeconds * sampleRate)));
         const double frameSeconds = frame / sampleRate;
 
-        // ---- noise and speech frames ----------------------------------------------------------------
-        const auto silenceLevels = frameLevels(silence, silenceSamples, frame);
-        const auto speechLevels = frameLevels(speech, speechSamples, frame);
-        if (speechLevels.empty()) return failed();
-        float noise = percentile(speechLevels, 0.1);
-        if (!silenceLevels.empty()) noise = std::min(noise, percentile(silenceLevels, 0.1));
-        const float threshold = noise + kSpeechOverNoiseDb;
+        // ---- noise and speech frames, digital silence left out ---------------------------------------
+        const auto silenceLevels = audible(frameLevels(silence, silenceSamples, frame));
+        const auto speechLevels = frameLevels(speech, speechSamples, frame); // every frame, for the pass below
+        const auto readingLevels = audible(speechLevels);
+        if (readingLevels.empty()) return failed(learnNoAudioMessage());
+        float noise = percentile(readingLevels, 0.1);
+        if (static_cast<double>(silenceLevels.size()) * frameSeconds >= kMinRoomNoiseSeconds)
+            noise = std::min(noise, percentile(silenceLevels, 0.1));
+        const float threshold = noise + kSpeechOverNoiseDb; // over the floor, so no digital silence is speech
 
         std::vector<float> voiced;
-        for (float level : speechLevels) {
+        for (float level : readingLevels) {
             if (level > threshold) voiced.push_back(level);
         }
         const auto speechSeconds = static_cast<float>(static_cast<double>(voiced.size()) * frameSeconds);

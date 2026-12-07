@@ -31,19 +31,27 @@ struct LearnOutcome {
     std::vector<juce::String> notes;   // Italian, one short line each, when ok
 };
 
-// Measures what computeSettings() needs (spec section 4), on 20 ms frames:
+// Measures what computeSettings() needs (spec section 4), on 20 ms frames. Frames of digital
+// silence (under -120 dBFS: exact zeros from a device warming up or a plugin upstream starting) are
+// left out of every statistic:
 //  - noise: 10th percentile of the frame levels of the silence, or of the reading if that is lower
-//    (a noise made during the silence is then found in the pauses of the reading);
+//    (a noise made during the silence is then found in the pauses of the reading); with less than
+//    1 s of silence left, of the reading alone;
 //  - speech frames: frames of the reading more than 10 dB over the noise; the voice level is their
 //    median, the peak the largest sample of the reading;
 //  - sibilance: per speech frame, the level of the band over 5 kHz (the de-esser's detector) relative
-//    to the whole frame; frames over -12 dB are sibilant;
+//    to the whole frame; frames over -12 dB are sibilant. Only the result's note uses it: the
+//    de-esser's threshold is relative and stays the preset's;
 //  - tone: third-octave energy of the speech frames compared with kLtassDb, both normalised to the
 //    same energy over the 200 Hz..8 kHz bands.
-// Fails with fewer than 3 s of speech. Never throws; non-finite samples count as silence and
-// samples past +-1000 are limited to it; null pointers and negative counts count as no samples.
-// Every measure of a successful outcome is finite.
+// Fails with learnNoAudioMessage() when the reading is all digital silence, otherwise with fewer
+// than 3 s of speech. Never throws; non-finite samples count as silence and samples past +-1000 are
+// limited to it; null pointers and negative counts count as no samples. Every measure of a
+// successful outcome is finite.
 LearnOutcome analyzeLearn(const float* silence, int silenceSamples, const float* speech, int speechSamples,
                           double sampleRate);
+
+// Why Learn fails when no audio arrives (Italian, for the user): VoiceProcessor's timeout says the same.
+juce::String learnNoAudioMessage();
 
 } // namespace fixomic::voice
