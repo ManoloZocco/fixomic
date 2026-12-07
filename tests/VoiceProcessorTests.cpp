@@ -938,6 +938,9 @@ TEST_CASE("Learn captures from processBlock and applies the result", "[voice]") 
         INFO(spec.id);
         CHECK(param(*p, spec.id) == Approx(getValue(expected, spec.id)).margin(spec.step));
     }
+    // The last line says how much the preset was adapted (spec section 4.3).
+    CHECK(status.notes.back() == adaptationNote(PresetId::clearCall, expected));
+    CHECK(status.notes.back().startsWith("Preset adattato: gate da "));
 
     SECTION("undo puts back the preset, offsets and measures from before") {
         p->undoLearn();

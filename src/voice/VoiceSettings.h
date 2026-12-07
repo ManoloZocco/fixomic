@@ -100,6 +100,13 @@ struct Measures {
 // the result lies inside its ParamSpec range.
 VoiceSettings computeSettings(PresetId id, const Measures* measures, std::optional<float> currentVolumeDb);
 
+// One line for Learn's result (Italian, for the user): how far the measures moved preset `id`, from
+// its own values to `adapted`'s (what computeSettings() gave for it). The gate's and the compressor's
+// thresholds and the makeup, then the EQ bands that moved, with their change: "Preset adattato: gate
+// da −45 a −48 dB, compressore da −24 a −36 dB, guadagno da +6 a +14 dB; EQ presenza +1,5 dB". Tenths
+// of a dB at most, with a decimal comma and a real minus sign.
+juce::String adaptationNote(PresetId id, const VoiceSettings& adapted);
+
 // ---- User adjustments --------------------------------------------------------------------------
 
 // Parameter id -> offset from the computed value. A bool takes the offset like any other parameter:

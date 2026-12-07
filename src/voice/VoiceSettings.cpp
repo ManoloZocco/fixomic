@@ -192,6 +192,17 @@ constexpr float kMinCloseGapDb = 3.0f;     // close threshold at least this far 
 constexpr float kMinHysteresisDb = 2.0f;   // lower end of the gate_hysteresis_db range
 constexpr float kToneCorrectionGain = 0.5f; // half of the difference from the reference spectrum
 
+// A value in dB as the notes show it: tenths at most, the ",0" dropped, a decimal comma, a real minus
+// sign, and with `plus` a "+" in front of a positive value. Without the unit.
+juce::String dbNumber(float value, bool plus) {
+    const long tenths = std::lround(std::abs(value) * 10.0f);
+    juce::String text(tenths / 10);
+    if (tenths % 10 != 0) text << "," << juce::String(tenths % 10);
+    if (tenths == 0) return text;
+    if (value < 0.0f) return juce::String::fromUTF8("\u2212") + text;
+    return plus ? "+" + text : text;
+}
+
 } // namespace
 
 // ---- Public parameter API ------------------------------------------------------------------------
@@ -319,6 +330,32 @@ VoiceSettings computeSettings(PresetId id, const Measures* measures, std::option
 
     clampToRanges(out);
     return out;
+}
+
+juce::String adaptationNote(PresetId id, const VoiceSettings& adapted) {
+    const VoiceSettings& base = presetShape(id).base;
+    const auto fromTo = [](float before, float after, bool plus) {
+        return "da " + dbNumber(before, plus) + " a " + dbNumber(after, plus) + " dB";
+    };
+    juce::String note = "Preset adattato: gate " + fromTo(base.gate.openDb, adapted.gate.openDb, false) +
+                        ", compressore " + fromTo(base.comp.thresholdDb, adapted.comp.thresholdDb, false) +
+                        ", guadagno " + fromTo(base.comp.makeupDb, adapted.comp.makeupDb, true);
+
+    struct Band {
+        const char* name;
+        float before;
+        float after;
+    };
+    juce::StringArray moved;
+    for (const Band band : {Band{"corpo", base.eq.bodyDb, adapted.eq.bodyDb}, Band{"fango", base.eq.mudDb, adapted.eq.mudDb},
+                            Band{"presenza", base.eq.presenceDb, adapted.eq.presenceDb},
+                            Band{"aria", base.eq.airDb, adapted.eq.airDb}}) {
+        const float change = band.after - band.before;
+        if (std::lround(std::abs(change) * 10.0f) == 0) continue; // under a tenth: not a change to show
+        moved.add(juce::String(band.name) + " " + dbNumber(change, true) + " dB");
+    }
+    if (!moved.isEmpty()) note << "; EQ " << moved.joinIntoString(", ");
+    return note;
 }
 
 VoiceSettings applyOverrides(VoiceSettings settings, const Overrides& overrides) {

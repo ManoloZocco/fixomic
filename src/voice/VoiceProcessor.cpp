@@ -746,6 +746,12 @@ void VoiceProcessor::applyLearn(const LearnOutcome& outcome) {
     learn_.progress = 1.0f;
     learn_.notes = outcome.notes;
     recompute();
+    {
+        // How much the preset was adapted (spec section 4.3): the overrides are gone, so the
+        // parameters are now exactly the computed settings.
+        const juce::ScopedLock lock(stateLock_);
+        learn_.notes.push_back(adaptationNote(preset_, computed_));
+    }
     notifyStateChanged();
 }
 

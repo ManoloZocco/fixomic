@@ -708,3 +708,35 @@ TEST_CASE("Computed settings always lie inside the parameter ranges", "[voice]")
         }
     }
 }
+
+// Spec section 4.3: Learn's result says how much the preset was adapted. One line, from the preset's
+// own values to the computed ones: the gate and compressor thresholds, the makeup, then the EQ bands
+// the measures moved. Decimal comma, a real minus sign.
+TEST_CASE("adaptationNote says how far the measures moved the preset", "[voice]") {
+    const auto text = [](const char* utf8) { return juce::String::fromUTF8(utf8); };
+
+    Measures m = baseMeasures(); // noise -60, voice -30: gate -48, compressor -36, makeup +14
+    auto adapted = computeSettings(PresetId::clearCall, &m, std::nullopt);
+    CHECK(adaptationNote(PresetId::clearCall, adapted) ==
+          text("Preset adattato: gate da −45 a −48 dB, compressore da −24 a −36 dB, "
+               "guadagno da +6 a +14 dB"));
+
+    // Tenths with a decimal comma; the EQ bands that moved follow, with their change.
+    m.noiseDb = -61.0f;
+    m.speechDb = -30.5f;
+    m.presenceDevDb = -3.0f; // +1.5 dB of presence
+    m.airDevDb = 2.0f;       // -1 dB of air
+    adapted = computeSettings(PresetId::clearCall, &m, std::nullopt);
+    REQUIRE(adapted.gate.openDb == Approx(-48.8f).margin(1e-4));
+    REQUIRE(adapted.comp.thresholdDb == Approx(-36.5f).margin(1e-4));
+    REQUIRE(adapted.comp.makeupDb == Approx(14.5f).margin(1e-4));
+    CHECK(adaptationNote(PresetId::clearCall, adapted) ==
+          text("Preset adattato: gate da −45 a −48,8 dB, compressore da −24 a −36,5 dB, "
+               "guadagno da +6 a +14,5 dB; EQ presenza +1,5 dB, aria −1 dB"));
+
+    // Against the preset it was computed for.
+    adapted = computeSettings(PresetId::warmFull, &m, std::nullopt);
+    const auto warm = adaptationNote(PresetId::warmFull, adapted);
+    CHECK(warm.startsWith(text("Preset adattato: gate da −45 a ")));
+    CHECK(warm.contains(text("compressore da −24 a −38,5 dB"))); // 8 dB under the voice
+}
