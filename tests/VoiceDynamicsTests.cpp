@@ -248,6 +248,33 @@ TEST_CASE("Gate says when a huge sample left its state non-finite, and reset() r
     CHECK(std::abs(again.back()) > 0.0f);
 }
 
+TEST_CASE("Gate hands out its detector's level for every sample", "[voice]") {
+    std::vector<float> input;
+    for (int i = 0; i < msToSamples(100); ++i) {
+        // 1 kHz at -20 dBFS RMS
+        input.push_back(dbToGain(-20.0f) * std::numbers::sqrt2_v<float> *
+                        static_cast<float>(std::sin(2.0 * std::numbers::pi * 1000.0 * i / kFs)));
+    }
+    for (int i = 0; i < msToSamples(100); ++i) input.push_back(0.0f);
+
+    Gate reference;
+    setUpGate(reference);
+    auto expected = input;
+    reference.process(expected.data(), static_cast<int>(expected.size()));
+
+    Gate gate;
+    setUpGate(gate);
+    auto output = input;
+    std::vector<float> levels(input.size(), 1.0f);
+    gate.process(output.data(), static_cast<int>(output.size()), levels.data());
+    CHECK(output == expected); // the audio is the same
+    CHECK(levels.front() < -40.0f); // the 10 ms detector starts from nothing
+    const size_t endOfTone = static_cast<size_t>(msToSamples(100)) - 1;
+    CHECK(levels[endOfTone] == Approx(-20.0f).margin(0.5));
+    CHECK(levels.back() < -60.0f); // 100 ms of silence later
+    for (size_t i = 1; i <= endOfTone; ++i) REQUIRE(levels[i] >= levels[i - 1] - 0.1f);
+}
+
 TEST_CASE("Gate ignores parameters that are not finite", "[voice]") {
     std::vector<float> input;
     for (int i = 0; i < msToSamples(300); ++i) {

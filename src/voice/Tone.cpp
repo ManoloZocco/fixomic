@@ -195,7 +195,7 @@ bool DeEsser::isFinite() const noexcept {
     return split_.isFinite() && allLevel_.isFinite() && highLevel_.isFinite() && std::isfinite(reduction_);
 }
 
-void DeEsser::process(float* io, int n) noexcept {
+void DeEsser::process(float* io, int n, const float* activityDb) noexcept {
     fresh_ = false;
     if (fade_.idle(params_.on)) {
         if (!clear_) settle(); // switched off and faded out: clean slate for the next switch-on
@@ -213,7 +213,7 @@ void DeEsser::process(float* io, int n) noexcept {
 
         // How far the high band stands above the threshold, relative to the whole signal.
         float target = 0.0f;
-        if (allLevelDb >= floorDb_) {
+        if ((activityDb != nullptr ? activityDb[i] : allLevelDb) >= floorDb_) {
             const float excess = (highLevelDb - allLevelDb) - params_.thresholdDb;
             target = std::min(params_.maxReductionDb, std::max(0.0f, excess * (1.0f - 1.0f / params_.ratio)));
         }

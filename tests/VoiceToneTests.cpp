@@ -358,6 +358,31 @@ TEST_CASE("DeEsser does not act below the activity floor", "[voice]") {
     CHECK(loud.gainReductionDb() < -3.0f);
 }
 
+TEST_CASE("DeEsser compares the floor with the activity level it is given, when given one", "[voice]") {
+    // The processor passes the plugin input's level, as the gate's detector hears it.
+    const auto runWith = [](DeEsser& deEsser, std::vector<float>& signal, float activityDb) {
+        const std::vector<float> activity(static_cast<size_t>(kBlock), activityDb);
+        for (size_t i = 0; i < signal.size(); i += static_cast<size_t>(kBlock)) {
+            const int n = static_cast<int>(std::min<size_t>(static_cast<size_t>(kBlock), signal.size() - i));
+            deEsser.process(signal.data() + i, n, activity.data());
+        }
+    };
+
+    // Loud sibilance, but its activity level is under the floor: untouched, bit for bit.
+    const auto loud = sibilance(-26.0f, 48000);
+    TestDeEsser quietInput; // floor -51
+    auto output = loud;
+    runWith(quietInput, output, -70.0f);
+    CHECK(quietInput.gainReductionDb() == 0.0f);
+    CHECK(output == loud);
+
+    // Faint sibilance (under the floor on its own) whose activity level is over it: reduced.
+    TestDeEsser loudInput;
+    auto faint = sibilance(-70.0f, 48000);
+    runWith(loudInput, faint, -20.0f);
+    CHECK(loudInput.gainReductionDb() < -3.0f);
+}
+
 TEST_CASE("DeEsser caps the reduction and honours the ratio", "[voice]") {
     DeEsserParams params;
     params.maxReductionDb = 3.0f;

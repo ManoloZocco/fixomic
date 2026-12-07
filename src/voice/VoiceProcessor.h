@@ -64,6 +64,10 @@ struct LearnStatus {
 //    thread: PluginChain saves the configuration on it.
 //
 // Latency: the gate's look-ahead (2 ms) plus the limiter's (1 ms), whether the modules are on or off.
+//
+// The de-esser's activity floor is the gate's close threshold, a level at the plugin's input: it is
+// compared with the gate detector's level of the same input, not with the de-esser's own input,
+// which the gate, equalizer and compressor makeup have already changed.
 class VoiceProcessor final : public juce::AudioPluginInstance, private juce::AudioProcessorValueTreeState::Listener {
 public:
     VoiceProcessor();
@@ -205,7 +209,7 @@ private:
 
     static BusesProperties monoBuses();
     void parameterChanged(const juce::String& parameterId, float newValue) override;
-    void prepareModules(double sampleRate);
+    void prepareModules(double sampleRate, int maxBlock);
     void resetNonFiniteModules() noexcept; // audio thread, at the end of every block
     // Recomputes the settings from the preset, measures and volume, and writes the parameters.
     void recompute();
@@ -244,6 +248,10 @@ private:
     Compressor comp_;
     DeEsser ess_;
     PeakLimiter lim_;
+    // The plugin input's level per sample, as the gate's detector hears it: the de-esser's activity
+    // (it does not de-ess what is under the gate's close threshold). Sized by prepareModules() to
+    // the announced block; a longer block is processed in pieces of this size.
+    std::vector<float> inputLevelDb_;
     std::atomic<float> inputDb_{-200.0f};
     std::atomic<float> outputDb_{-200.0f};
     std::atomic<double> sampleRate_{48000.0};

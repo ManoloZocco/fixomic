@@ -10,6 +10,7 @@ namespace fixomic::voice {
 namespace {
 
 constexpr double kDefaultSampleRate = 48000.0;
+constexpr int kDefaultBlock = 512; // before prepareToPlay(), or for a host that announces none
 constexpr int kStateVersion = 1;
 constexpr float kVolumeChangeDb = 0.5f; // a smaller input volume change does not recompute
 constexpr double kMaxTimeMs = 9.0e18;    // a saved time beyond this does not fit juce::Time's int64
@@ -180,7 +181,7 @@ VoiceProcessor::VoiceProcessor()
     computed_ = computeSettings(preset_, nullptr, std::nullopt);
 
     // Usable before prepareToPlay() (and at 48 kHz, the only rate in production).
-    prepareModules(kDefaultSampleRate);
+    prepareModules(kDefaultSampleRate, kDefaultBlock);
     for (const auto& id : ids_) parameters_.addParameterListener(id, this);
 }
 
@@ -193,7 +194,8 @@ VoiceProcessor::~VoiceProcessor() {
     for (const auto& id : ids_) parameters_.removeParameterListener(id, this);
 }
 
-void VoiceProcessor::prepareModules(double sampleRate) {
+void VoiceProcessor::prepareModules(double sampleRate, int maxBlock) {
+    inputLevelDb_.assign(static_cast<size_t>(maxBlock > 0 ? maxBlock : kDefaultBlock), -200.0f);
     const int gateLookahead = gateLookaheadFor(sampleRate);
     const int limiterLookahead = limiterLookaheadFor(sampleRate);
     gate_.prepare(sampleRate, gateLookahead);
@@ -205,8 +207,8 @@ void VoiceProcessor::prepareModules(double sampleRate) {
     setLatencySamples(gateLookahead + limiterLookahead);
 }
 
-void VoiceProcessor::prepareToPlay(double sampleRate, int) {
-    prepareModules(sampleRate > 0.0 ? sampleRate : kDefaultSampleRate);
+void VoiceProcessor::prepareToPlay(double sampleRate, int maximumExpectedSamplesPerBlock) {
+    prepareModules(sampleRate > 0.0 ? sampleRate : kDefaultSampleRate, maximumExpectedSamplesPerBlock);
 }
 
 // ---- audio ---------------------------------------------------------------------------------------
@@ -239,6 +241,7 @@ void VoiceProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     comp_.setParams(settings.comp);
     ess_.setParams(settings.ess);
     lim_.setParams(settings.lim);
+    ess_.setActivityFloorDb(gate_.closeDb());
 
     float* io = buffer.getWritePointer(0);
     inputDb_.store(gainToDb(peakOf(io, n)), std::memory_order_relaxed);
@@ -247,12 +250,18 @@ void VoiceProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     // could overflow a detector.
     for (int i = 0; i < n; ++i) io[i] = sanitizeSample(io[i]);
 
-    gate_.process(io, n);
-    eq_.process(io, n);
-    comp_.process(io, n);
-    ess_.setActivityFloorDb(gate_.closeDb());
-    ess_.process(io, n);
-    lim_.process(io, n);
+    // In pieces of inputLevelDb_'s size: the whole block, unless the host sends more than it announced
+    // (the modules' meters then cover the last piece).
+    const int piece = static_cast<int>(inputLevelDb_.size());
+    for (int start = 0; start < n; start += piece) {
+        float* part = io + start;
+        const int count = std::min(piece, n - start);
+        gate_.process(part, count, inputLevelDb_.data());
+        eq_.process(part, count);
+        comp_.process(part, count);
+        ess_.process(part, count, inputLevelDb_.data());
+        lim_.process(part, count);
+    }
     resetNonFiniteModules();
 
     outputDb_.store(gainToDb(peakOf(io, n)), std::memory_order_relaxed);

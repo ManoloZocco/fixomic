@@ -12,6 +12,7 @@
 #include <functional>
 #include <limits>
 #include <numbers>
+#include <random>
 #include <thread>
 #include <vector>
 
@@ -724,6 +725,46 @@ TEST_CASE("The processor follows a parameter the user moves", "[voice]") {
     float peak = 0.0f;
     for (int i = 3 * kBlock; i < 4 * kBlock; ++i) peak = std::max(peak, std::abs(buffer.getSample(0, i)));
     CHECK(peak == Approx(0.05f * dbToGain(12.0f)).epsilon(0.05)); // +12 dB
+}
+
+// Spec section 2: under the gate's close threshold the de-esser does nothing (it does not de-ess the
+// hiss). The threshold is a level at the plugin's input: room noise that the compressor's makeup lifts
+// over it on the way to the de-esser is still room noise.
+TEST_CASE("The de-esser leaves room noise alone however much the makeup lifts it", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    // "Chiara in chiamata" learned on noise -60 and voice -30: the gate opens at -48 and closes at -54,
+    // the compressor sits at -36 with +14 dB of makeup.
+    load(*p, stateXml("<Measures>" + micXml("mic-a", "Mic A") + "</Measures>"));
+    p->setMicrophone(MicKey{"mic-a", 0}, "Mic A", std::nullopt);
+    REQUIRE(param(*p, "gate_open_db") - param(*p, "gate_hysteresis_db") == Approx(-54.0f).margin(0.1));
+    REQUIRE(param(*p, "comp_makeup_db") == Approx(14.0f).margin(0.1));
+    // The noise passes at full level, as it does in the gate's hold and release.
+    userSet(*p, "gate_on", 0.0f);
+
+    juce::AudioBuffer<float> buffer(1, kBlock);
+    const auto play = [&](const std::vector<float>& input) {
+        float deepest = 0.0f;
+        for (size_t done = 0; done + kBlock <= input.size(); done += kBlock) {
+            std::copy_n(input.begin() + static_cast<std::ptrdiff_t>(done), kBlock, buffer.getWritePointer(0));
+            process(*p, buffer);
+            deepest = std::min(deepest, p->meters().essDb);
+        }
+        return deepest;
+    };
+
+    // White noise at -60 dBFS RMS: under the close threshold at the input, about -45 dBFS at the
+    // de-esser, mostly over 5 kHz.
+    std::mt19937 rng(5);
+    std::normal_distribution<float> white(0.0f, dbToGain(-60.0f));
+    std::vector<float> noise(48000);
+    for (float& x : noise) x = white(rng);
+    CHECK(play(noise) == 0.0f);
+
+    // Sibilant speech over the same kind of noise is still de-essed.
+    fixomic::test::Reading options;
+    options.sibilantEvery = 3;
+    CHECK(play(fixomic::test::reading(3 * 48000, options)) < -3.0f);
 }
 
 // ---- "Impara" -------------------------------------------------------------------------------------

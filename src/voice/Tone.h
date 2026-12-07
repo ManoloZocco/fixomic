@@ -96,16 +96,20 @@ struct DeEsserParams {
 // Split-band de-esser: Svf::split() at hz gives low + k * band + high exactly, and only the high
 // part is attenuated, so with no reduction the output is the input bit for bit (phase exact). The
 // detector compares the high band's level to the whole signal's, so it acts on sibilance relative
-// to the voice rather than on an absolute level, and stays idle below an activity floor.
+// to the voice rather than on an absolute level, and stays idle while an activity level is under a
+// floor: its own input's level, or one it is given (the voice processor gives the plugin input's
+// level, as the gate's detector hears it, and the gate's close threshold as the floor).
 class DeEsser {
 public:
     void prepare(double sampleRate);
     void reset() noexcept;
     void setParams(const DeEsserParams& params) noexcept;
-    // Whole-signal level (dBFS) below which the de-esser does nothing: hiss is not sibilance.
+    // Activity level (dBFS) below which the de-esser does nothing: hiss is not sibilance.
     // Ignored if not finite.
     void setActivityFloorDb(float floorDb) noexcept;
-    void process(float* io, int n) noexcept;
+    // activityDb, if given, holds the activity level of each of the n samples; without it the
+    // activity level is the de-esser's own input level (2 ms mean square).
+    void process(float* io, int n, const float* activityDb = nullptr) noexcept;
     // False once an internal state has gone non-finite; it stays so until reset().
     bool isFinite() const noexcept;
 

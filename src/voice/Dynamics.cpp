@@ -73,7 +73,7 @@ void Gate::snapToTarget() noexcept {
     open_.store(openState_, std::memory_order_relaxed);
 }
 
-void Gate::process(float* io, int n) noexcept {
+void Gate::process(float* io, int n, float* detectorDb) noexcept {
     fresh_ = false;
     const float openDb = params_.openDb;
     const float closeDb = openDb - params_.hysteresisDb;
@@ -83,6 +83,7 @@ void Gate::process(float* io, int n) noexcept {
 
         const float meanSquare = meanSquare_.process(highpass_.process(x));
         const float levelDb = 10.0f * std::log10(meanSquare + 1e-12f);
+        if (detectorDb != nullptr) detectorDb[i] = levelDb;
         if (levelDb >= openDb) {
             openState_ = true;
             holdLeft_ = holdSamples_;

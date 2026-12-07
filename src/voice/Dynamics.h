@@ -40,7 +40,9 @@ public:
     void prepare(double sampleRate, int lookaheadSamples);
     void reset() noexcept;
     void setParams(const GateParams& params) noexcept;
-    void process(float* io, int n) noexcept;
+    // With detectorDb, also writes the detector's level (dB, the one compared with the thresholds)
+    // for each of the n samples: the live input's, 2 ms ahead of the audio that comes out.
+    void process(float* io, int n, float* detectorDb = nullptr) noexcept;
     // False once an internal state has gone non-finite; it stays so until reset().
     bool isFinite() const noexcept;
 
