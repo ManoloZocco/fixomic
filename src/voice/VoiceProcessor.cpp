@@ -195,6 +195,7 @@ VoiceProcessor::~VoiceProcessor() {
 }
 
 void VoiceProcessor::prepareModules(double sampleRate, int maxBlock) {
+    settingsApplied_ = false; // the next block hands every module its parameters afresh
     inputLevelDb_.assign(static_cast<size_t>(maxBlock > 0 ? maxBlock : kDefaultBlock), -200.0f);
     const int gateLookahead = gateLookaheadFor(sampleRate);
     const int limiterLookahead = limiterLookaheadFor(sampleRate);
@@ -233,14 +234,23 @@ void VoiceProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     const int channels = buffer.getNumChannels();
     if (n <= 0 || channels <= 0) return;
 
-    // Parameters -> settings -> modules, every block (the modules smooth what has changed).
+    // Parameters -> settings -> modules. A module is handed its parameters only when they differ
+    // from the last ones (spec section 2: coefficients are recomputed only on a change); it smooths
+    // the change itself.
     VoiceSettings settings;
     for (size_t i = 0; i < rawValues_.size(); ++i) setValueAt(settings, i, rawValues_[i]->load(std::memory_order_relaxed));
-    gate_.setParams(settings.gate);
-    eq_.setParams(settings.eq);
-    comp_.setParams(settings.comp);
-    ess_.setParams(settings.ess);
-    lim_.setParams(settings.lim);
+    const auto update = [this](auto& module, const auto& wanted, auto& applied) noexcept {
+        if (settingsApplied_ && wanted == applied) return;
+        module.setParams(wanted);
+        applied = wanted;
+        ++moduleParameterUpdates_;
+    };
+    update(gate_, settings.gate, appliedSettings_.gate);
+    update(eq_, settings.eq, appliedSettings_.eq);
+    update(comp_, settings.comp, appliedSettings_.comp);
+    update(ess_, settings.ess, appliedSettings_.ess);
+    update(lim_, settings.lim, appliedSettings_.lim);
+    settingsApplied_ = true;
     ess_.setActivityFloorDb(gate_.closeDb());
 
     float* io = buffer.getWritePointer(0);

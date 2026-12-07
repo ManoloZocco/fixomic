@@ -30,6 +30,7 @@ struct GateParams {
     float attackMs = 1.0f;
     float holdMs = 100.0f;
     float releaseMs = 150.0f;
+    bool operator==(const GateParams&) const = default;
 };
 
 // Downward gate with hysteresis, hold and a look-ahead: the detector listens to the live signal,
@@ -79,6 +80,7 @@ struct LimiterParams {
     bool on = true;
     float ceilingDb = -1.0f;
     float releaseMs = 60.0f;
+    bool operator==(const LimiterParams&) const = default;
 };
 
 // Look-ahead peak limiter ("peak hold + box filter"): the gain needed for each sample is held as a
@@ -130,6 +132,7 @@ struct CompressorParams {
     float attackMs = 8.0f;
     float releaseMs = 120.0f;
     float makeupDb = 6.0f;
+    bool operator==(const CompressorParams&) const = default;
 };
 
 // Feed-forward compressor with a soft knee (Giannoulis et al., "Digital Dynamic Range Compressor

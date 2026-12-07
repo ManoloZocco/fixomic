@@ -26,6 +26,7 @@ struct EqParams {
     float presenceQ = 0.9f;
     float airDb = 0.0f;
     float airHz = 10000.0f;
+    bool operator==(const EqParams&) const = default;
 };
 
 // Highpass, low shelf (body), bell (mud), bell (presence), high shelf (air). Parameters are smoothed
@@ -91,6 +92,7 @@ struct DeEsserParams {
     float maxReductionDb = 8.0f;
     float attackMs = 0.5f;
     float releaseMs = 50.0f;
+    bool operator==(const DeEsserParams&) const = default;
 };
 
 // Split-band de-esser: Svf::split() at hz gives low + k * band + high exactly, and only the high

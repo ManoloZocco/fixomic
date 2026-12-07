@@ -134,6 +134,9 @@ public:
     void pumpLearnForTesting(bool waitForAnalysis = true);
     void setLearnSecondsForTesting(double silenceSeconds, double speechSeconds);
     bool isLearnTimerRunningForTesting() const { return learnTimer_.isTimerRunning(); }
+    // Tests, on the thread that calls processBlock(): how many times it has handed a module its
+    // parameters (each time recomputes that module's coefficients).
+    int moduleParameterUpdatesForTesting() const { return moduleParameterUpdates_; }
 
     // ---- meters (any thread) -----------------------------------------------------------------
 
@@ -252,6 +255,10 @@ private:
     // (it does not de-ess what is under the gate's close threshold). Sized by prepareModules() to
     // the announced block; a longer block is processed in pieces of this size.
     std::vector<float> inputLevelDb_;
+    // What each module was last handed (valid once settingsApplied_); prepareModules() clears the flag.
+    VoiceSettings appliedSettings_;
+    bool settingsApplied_ = false;
+    int moduleParameterUpdates_ = 0;
     std::atomic<float> inputDb_{-200.0f};
     std::atomic<float> outputDb_{-200.0f};
     std::atomic<double> sampleRate_{48000.0};

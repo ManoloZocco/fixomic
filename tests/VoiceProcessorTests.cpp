@@ -708,6 +708,36 @@ TEST_CASE("Choosing a preset clears the modified flag", "[voice]") {
     CHECK(param(p, "comp_ratio") == Approx(natural.comp.ratio).margin(0.06));
 }
 
+// Spec section 2: coefficients are recomputed only when a parameter changes. The processor hands a
+// module its parameters (which recomputes its coefficients) only when they differ from the last ones.
+TEST_CASE("The processor sets a module's parameters only when they change", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    juce::AudioBuffer<float> buffer(1, kBlock);
+    for (int i = 0; i < kBlock; ++i) buffer.setSample(0, i, 0.1f * std::sin(0.05f * static_cast<float>(i)));
+    const auto block = [&] {
+        process(*p, buffer);
+        return p->moduleParameterUpdatesForTesting();
+    };
+
+    const int first = block();
+    CHECK(first == 5); // the first block after prepareToPlay() sets every module
+    for (int i = 0; i < 20; ++i) CHECK(block() == first);
+
+    userSet(*p, "ess_hz", 7000.0f);
+    CHECK(block() == first + 1); // only the de-esser
+    CHECK(block() == first + 1);
+    userSet(*p, "gate_open_db", -50.0f);
+    userSet(*p, "comp_ratio", 4.0f);
+    CHECK(block() == first + 3);
+    p->setPreset(PresetId::warmFull); // the gate, equalizer, compressor and de-esser differ; the limiter does not
+    CHECK(block() == first + 7);
+
+    p->prepareToPlay(48000.0, kBlock);
+    CHECK(block() == first + 12); // prepared again: every module afresh
+    CHECK(block() == first + 12);
+}
+
 TEST_CASE("The processor follows a parameter the user moves", "[voice]") {
     juce::ScopedJuceInitialiser_GUI gui;
     auto p = makeProcessor();
