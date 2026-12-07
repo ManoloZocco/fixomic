@@ -528,8 +528,12 @@ microfono da solo per questa prova, e il pallino arancione si accende finché du
    canta piano e tutti aspettano la sera.»*
 4. *Analizzo la tua voce…* Un attimo.
 5. Compare il risultato: poche righe, in parole semplici, su rumore di fondo, volume della voce,
-   sibilanti e timbro. Con **Fatto** tieni le nuove regolazioni. Con **Annulla** torni a come
-   era tutto prima di «Impara».
+   sibilanti e timbro. L'ultima dice quanto ha adattato l'obiettivo, per esempio *Preset adattato:
+   gate da −45 a −48 dB, compressore da −24 a −36 dB, guadagno da +6 a +14 dB*. Con **Fatto** tieni
+   le nuove regolazioni. Con **Annulla** torni a come era tutto prima di «Impara».
+
+«Impara» riparte dall'obiettivo: le regolazioni che avevi cambiato a mano si perdono, e
+*(modificato)* sparisce. Se le rivuoi, **Annulla** nel risultato le rimette, con tutto il resto.
 
 Con **Annulla** al posto di **Impara la mia voce** puoi fermare la prova mentre è in corso: non
 cambia nulla.
@@ -550,7 +554,7 @@ Il risultato ti dice anche se qualcosa non va, per esempio:
 - *La voce è poco sopra il rumore*: la stanza è troppo rumorosa rispetto alla voce, e il gate resta
   leggero per non tagliarla. Avvicinati al microfono o alza il volume del microfono in
   **Impostazioni**.
-- *Il microfono satura: abbassane il volume nelle Impostazioni.* La voce arriva al massimo e
+- *Il microfono satura: abbassane il volume nelle Impostazioni*. La voce arriva al massimo e
   distorce (vedi [La voce arriva distorta](#la-voce-arriva-distorta)).
 - *Voce bassa* o *Voce molto forte*: ti dice anche se avvicinarti o alzare il volume, o abbassarlo.
 
@@ -558,7 +562,10 @@ Se non va a buon fine, al posto del risultato c'è il perché, con **Riprova** e
 
 - *Non arriva audio a fixomic Voce: controlla il microfono e che fixomic e fixomic Voce non siano in
   bypass.* Succede se in 5 secondi non arriva nulla: il microfono è scollegato, o fixomic o il plugin
-  sono in bypass.
+  sono in bypass. Se fixomic sa perché il microfono non parte, il messaggio lo dice con le parole
+  della riga di stato del pannello, per esempio *Non arriva audio a fixomic Voce. Questo microfono
+  non supporta 48 kHz.* oppure *Non arriva audio a fixomic Voce. Microfono non collegato — fixomic
+  Mic è in silenzio.*
 - *Non ti ho sentito abbastanza: riprova più vicino al microfono.* Nella lettura c'era troppo poco
   parlato.
 - *Il microfono è cambiato durante «Impara»: riprova.* Hai scelto un altro microfono mentre ascoltava.
@@ -583,15 +590,17 @@ metti altri plugin prima di fixomic Voce.*
 
 ### In Discord e in Zoom
 
-fixomic Voce fa già il lavoro della soppressione del rumore e del controllo automatico del
-guadagno. Se restano accesi anche nell'app di chiamata, la voce viene trattata due volte e
-spesso il risultato peggiora: parole tagliate, o un volume che sale e scende da solo. Nella tua app di
-chiamata spegni la soppressione del rumore e il controllo automatico del guadagno:
+fixomic Voce porta già la voce a un volume costante, con il compressore. Se anche l'app di chiamata
+regola il volume da sola, i due si rincorrono e la voce sale e scende. Nella tua app di chiamata
+spegni il controllo automatico del guadagno:
 
-- **Discord**, **Impostazioni utente → Voce e video**: la soppressione del rumore (l'opzione *Krisp*)
-  e il controllo automatico del guadagno.
-- **Zoom**, **Impostazioni → Audio**: la soppressione del rumore di fondo e la regolazione
-  automatica del volume del microfono.
+- **Discord**, **Impostazioni utente → Voce e video**: il controllo automatico del guadagno.
+- **Zoom**, **Impostazioni → Audio**: la regolazione automatica del volume del microfono.
+
+La soppressione del rumore dell'app (in Discord l'opzione *Krisp*) è un'altra cosa, e fixomic Voce
+non la sostituisce: il gate abbassa il rumore nelle pause, non quello che resta sotto la voce mentre
+parli. In una stanza rumorosa, con un ventilatore o la strada, può servire: prova con e senza, e
+tieni quello che suona meglio. Se le parole arrivano tagliate, spegnila.
 
 Se hai già un compressore o Nectar dopo fixomic Voce, tienili pure: lavoreranno su una voce già
 pulita.
@@ -675,8 +684,8 @@ flowchart LR
    resto, e vanno tolte anche quelle.
 3. **La catena di plugin.** La voce pulita passa nei plugin, nell'ordine della catena. La
    cancellazione viene prima dei plugin perché gate, compressori e saturatori cambiano il suono in
-   modo non lineare, e dopo di loro l'eco non si potrebbe più riconoscere. Se hai aggiunto
-   [fixomic Voce](#fixomic-voce), è il primo della catena.
+   modo non lineare, e dopo di loro l'eco non si potrebbe più riconoscere. Se aggiungi
+   [fixomic Voce](#fixomic-voce), viene messo per primo.
 4. **Il driver.** fixomic scrive il risultato in fixomic Bridge, l'uscita nascosta del driver, e il
    driver lo fa uscire da fixomic Mic.
 5. **Le app.** Discord, Zoom e le altre leggono fixomic Mic come un microfono qualsiasi.

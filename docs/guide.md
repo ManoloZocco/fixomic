@@ -533,8 +533,13 @@ microphone by itself for this, and the orange dot is on while it lasts.
    canta piano e tutti aspettano la sera.»*
 4. *Analizzo la tua voce…* (analysing your voice). A moment.
 5. The result appears: a few lines, in plain words, on background noise, the volume of your voice,
-   sibilance and tone. **Fatto** (done) keeps the new adjustments. **Annulla** (undo) puts
-   everything back as it was before «Impara».
+   sibilance and tone. The last one says how far it adapted the goal, for example *Preset adattato:
+   gate da −45 a −48 dB, compressore da −24 a −36 dB, guadagno da +6 a +14 dB* (preset adapted:
+   gate from −45 to −48 dB, compressor from −24 to −36 dB, gain from +6 to +14 dB). **Fatto** (done)
+   keeps the new adjustments. **Annulla** (undo) puts everything back as it was before «Impara».
+
+«Impara» starts again from the goal: the adjustments you changed by hand are lost, and *(modificato)*
+goes away. If you want them back, **Annulla** in the result restores them, with everything else.
 
 While it is listening, **Annulla** takes the place of **Impara la mia voce** and stops it: nothing
 changes.
@@ -555,7 +560,7 @@ The result also tells you when something is wrong, for example:
 - *La voce è poco sopra il rumore* (your voice is only just above the noise): the room is too noisy
   next to the voice, and the gate stays light so as not to cut it. Move closer to the microphone or
   raise its volume in **Impostazioni**.
-- *Il microfono satura: abbassane il volume nelle Impostazioni.* (the microphone is overloading:
+- *Il microfono satura: abbassane il volume nelle Impostazioni* (the microphone is overloading:
   turn its volume down in the settings). The voice reaches the maximum and distorts (see
   [My voice sounds distorted](#my-voice-sounds-distorted)).
 - *Voce bassa* (quiet voice) or *Voce molto forte* (very loud voice): it also says whether to move
@@ -567,7 +572,11 @@ If it does not succeed, you get the reason in place of the result, with **Riprov
 - *Non arriva audio a fixomic Voce: controlla il microfono e che fixomic e fixomic Voce non siano
   in bypass.* (no audio reaches fixomic Voce: check the microphone and that neither fixomic nor
   fixomic Voce is bypassed). It appears if nothing arrives within 5 seconds: the microphone is
-  unplugged, or fixomic or the plugin is bypassed.
+  unplugged, or fixomic or the plugin is bypassed. When fixomic knows why the microphone does not
+  start, the message says so in the words of the panel's status line, for example *Non arriva audio a
+  fixomic Voce. Questo microfono non supporta 48 kHz.* (this microphone does not support 48 kHz) or
+  *Non arriva audio a fixomic Voce. Microfono non collegato — fixomic Mic è in silenzio.* (microphone
+  not connected).
 - *Non ti ho sentito abbastanza: riprova più vicino al microfono.* (I did not hear you enough: try
   again closer to the microphone). There was too little speech in the reading.
 - *Il microfono è cambiato durante «Impara»: riprova.* (the microphone changed during «Impara»: try
@@ -594,15 +603,17 @@ plugins before fixomic Voce).
 
 ### In Discord and Zoom
 
-fixomic Voce already does the job of noise suppression and automatic gain control. If they stay on
-in the call app as well, your voice is treated twice, and the result is often worse: clipped words,
-or a volume that rises and falls by itself. In your call app, turn off noise suppression and
-automatic gain control:
+fixomic Voce already brings your voice to a steady volume, with its compressor. If the call app
+adjusts the volume by itself as well, the two chase each other and your voice rises and falls. In
+your call app, turn off automatic gain control:
 
-- **Discord**, **User Settings → Voice & Video**: noise suppression (the *Krisp* option) and
-  automatic gain control.
-- **Zoom**, **Settings → Audio**: background noise suppression and automatic adjustment of the
-  microphone volume.
+- **Discord**, **User Settings → Voice & Video**: automatic gain control.
+- **Zoom**, **Settings → Audio**: automatic adjustment of the microphone volume.
+
+The app's noise suppression (the *Krisp* option in Discord) is something else, and fixomic Voce does
+not replace it: the gate turns the noise down in the pauses, not the noise that stays under your
+voice while you speak. In a noisy room, with a fan or the street, it can help: try with and without,
+and keep what sounds better. If words come through cut off, turn it off.
 
 If you already have a compressor or Nectar after fixomic Voce, keep them: they will work on a voice
 that is already clean.
@@ -691,8 +702,8 @@ flowchart LR
    too.
 3. **The plugin chain.** The clean voice goes through the plugins, in the chain's order. Echo
    cancellation comes before the plugins because gates, compressors and saturators change the sound
-   in a non-linear way, and after them the echo could no longer be recognised. If you added
-   [fixomic Voce](#fixomic-voce), it is first in the chain.
+   in a non-linear way, and after them the echo could no longer be recognised. If you add
+   [fixomic Voce](#fixomic-voce), it is placed first.
 4. **The driver.** fixomic writes the result to fixomic Bridge, the driver's hidden output, and the
    driver makes it come out of fixomic Mic.
 5. **The apps.** Discord, Zoom and the others read fixomic Mic like any microphone.
