@@ -18,6 +18,7 @@ scritti come li mostra l'app.
 - [Scegliere fixomic Mic nelle app](#scegliere-fixomic-mic-nelle-app): Discord, Zoom, Teams, Meet, OBS, FaceTime
 - [Il pannello](#il-pannello)
 - [I plugin](#i-plugin)
+- [fixomic Voce](#fixomic-voce): il plugin incluso, con quattro obiettivi e «Impara la mia voce»
 - [Impostazioni](#impostazioni)
 - [Il menu dell'icona](#il-menu-dellicona)
 - [Come funziona](#come-funziona)
@@ -285,15 +286,18 @@ Mic**.
 Sotto il percorso possono comparire avvisi su fondo colorato. Per esempio, quando l'audio di
 sistema non arriva (*Permesso audio di sistema negato: la cancellazione dell'eco è disattivata. …*),
 o quando un plugin non si è caricato all'avvio. Alcuni avvisi hanno il pulsante **Apri
-Impostazioni**, che apre la pagina giusta di Impostazioni di Sistema. Se gli avvisi all'avvio sono
+Impostazioni**, che apre la pagina giusta di Impostazioni di Sistema. Quando il microfono satura
+compare *Il microfono satura: chi ti ascolta sente la voce distorta.*, con il pulsante **Regola il
+volume** (vedi [La voce arriva distorta](#la-voce-arriva-distorta)). Se gli avvisi all'avvio sono
 più di due, sono riuniti in uno solo: *N avvisi all’avvio: …*
 
 ### I livelli
 
 **Ingresso** è il livello del microfono. **Uscita** è quello che esce da fixomic Mic, dopo la
 cancellazione dell'eco e i plugin. La scala va da −60 dB (barra vuota) a 0 dB, con le tacche a
-−40, −20 e −10. Se una barra diventa rossa, il segnale è quasi al massimo (sopra −1 dB): abbassa il
-guadagno del microfono o regola i plugin. Le barre si muovono solo quando fixomic è *Attivo*.
+−40, −20 e −10. Se una barra diventa rossa, il segnale è quasi al massimo (sopra −1 dB). Se è
+**Ingresso**, abbassa il volume del microfono in **Impostazioni → Microfono → Volume**; se è solo
+**Uscita**, regola i plugin. Le barre si muovono solo quando fixomic è *Attivo*.
 
 ### Cancellazione eco
 
@@ -330,7 +334,7 @@ L'icona mostra lo stato anche a pannello chiuso:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/tray-dark.png">
-  <img src="screenshots/tray-light.png" width="352" alt="Le quattro icone di fixomic: Attivo, In attesa, Bypass, Problema">
+  <img src="screenshots/tray-light.png" width="440" alt="Le icone di fixomic: Attivo, In attesa, Bypass, Problema, Satura">
 </picture>
 
 - **Attivo:** il microfono è pieno.
@@ -338,6 +342,10 @@ L'icona mostra lo stato anche a pannello chiuso:
 - **Bypass:** una barra attraversa il microfono.
 - **Problema:** un punto esclamativo in basso a destra. Il microfono manca, il driver non è
   installato, il microfono non supporta 48 kHz, o c'è un errore.
+- **Satura:** il microfono pieno con il punto esclamativo. La voce esce, ma il microfono satura e
+  chi ti ascolta la sente distorta (vedi [La voce arriva distorta](#la-voce-arriva-distorta)). Lo
+  stesso punto esclamativo compare sull'icona del bypass. Se tieni il puntatore sull'icona compare
+  *fixomic — il microfono satura*.
 
 ## I plugin
 
@@ -356,16 +364,17 @@ Ogni riga ha, da sinistra: la maniglia per trascinare (sei puntini), il nome, la
 ### Aggiungere un plugin
 
 1. Fai clic su **+ Aggiungi plugin**, sotto la catena. Con la catena vuota il pannello dice
-   *Nessun plugin: aggiungine uno per trattare la voce.*
+   *Nessun plugin: aggiungi fixomic Voce per pulire e bilanciare la voce, o un tuo plugin.*
 2. Al posto della catena compare **Aggiungi plugin**, con un campo di ricerca. Scrivi una parte del
    nome o del produttore (*Cerca per nome o produttore*). Maiuscole e accenti non contano; se
    scrivi più parole, devono esserci tutte.
 3. Fai clic sul plugin, oppure sceglilo con le frecce ↑ ↓ e premi Invio. Il plugin si aggiunge in
    fondo alla catena.
 
-Ogni riga dell'elenco mostra il nome, il produttore e il formato, *AU* o *VST3*. Esc, o la freccia
-in alto a sinistra, torna alla catena senza aggiungere nulla. Se un plugin non si carica, sotto
-l'elenco compare *Impossibile caricare «nome».*
+Ogni riga dell'elenco mostra il nome, il produttore e il formato, *AU* o *VST3*. Il primo è
+**fixomic Voce**, il plugin incluso in fixomic (vedi [fixomic Voce](#fixomic-voce)): al posto del
+produttore c'è *Incluso in fixomic*. Esc, o la freccia in alto a sinistra, torna alla catena senza
+aggiungere nulla. Se un plugin non si carica, sotto l'elenco compare *Impossibile caricare «nome».*
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/picker-dark.png">
@@ -422,6 +431,180 @@ ti serve più, toglilo con la ×.
 La catena, l'ordine, i bypass e le regolazioni di ogni plugin si salvano da soli e tornano al
 prossimo avvio.
 
+## fixomic Voce
+
+fixomic Voce è un plugin che fixomic ha già dentro: non c'è niente da installare e non è un plugin
+AU o VST3. Riunisce in un posto solo le cinque regolazioni che servono quasi sempre a una voce in
+chiamata: un **gate**, che abbassa il rumore tra una frase e l'altra, un **equalizzatore**, che
+dà timbro alla voce, un **compressore**, che la tiene a un volume costante, un **de-esser**, che
+ammorbidisce le "s" troppo taglienti, e una **protezione dei picchi**, che impedisce alla voce di
+distorcere quando urli. Scegli che tipo di voce vuoi, e se vuoi gli fai ascoltare la tua, così si
+regola sul tuo microfono.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/voice-editor-dark.png">
+  <img src="screenshots/voice-editor-light.png" width="360" alt="L'editor di fixomic Voce: l'obiettivo, «Impara la mia voce» e i cinque moduli">
+</picture>
+
+### Aggiungerlo
+
+Fai clic su **+ Aggiungi plugin**: fixomic Voce è il primo dell'elenco, con la scritta *Incluso in
+fixomic* al posto del produttore. Quando lo scegli si mette **in cima alla catena**, prima degli
+altri plugin, così ripulisce la voce prima che qualcos'altro la tocchi. Puoi spostarlo come ogni
+altro plugin; se lo metti dopo altri, ripeti «Impara» (vedi [Quando ripeterlo](#quando-ripeterlo)).
+
+Sulla sua riga della catena leggi l'obiettivo scelto e il ritardo, per esempio *Chiara in chiamata
+· 3,0 ms*. Se hai cambiato qualche regolazione, c'è scritto *Chiara in chiamata (modificato) ·
+3,0 ms*. Il ritardo è sempre di 3 ms, con tutti i moduli accesi o spenti: 2 ms li usa il gate per
+guardare un attimo avanti, così non taglia l'inizio delle parole, e 1 ms la protezione dei picchi.
+
+Per aprire l'editor fai clic sul nome, come per ogni plugin (vedi
+[Aprire la finestra di un plugin](#aprire-la-finestra-di-un-plugin)). La finestra ha sempre la
+stessa larghezza. Si allunga quando serve, per esempio quando apri **Avanzate**, e se è più alta
+dello schermo scorre con il trackpad, con la sua barra a destra.
+
+### Gli obiettivi
+
+In cima all'editor, sotto **Obiettivo**, scegli quattro punti di partenza:
+
+- **Chiara in chiamata.** Quello predefinito. Voce nitida e presente, con poco rumore di fondo:
+  la scelta di tutti i giorni per Discord, Zoom o Meet.
+- **Calda e piena.** Più corpo e meno aria, con un compressore più morbido. Per una voce che deve
+  suonare piena, per esempio per un podcast o una diretta.
+- **Stanza rumorosa.** Il gate chiude di più nelle pause, taglia più bassi e toglie qualcosa di
+  più al "fango" della voce. Per un ventilatore, una strada, una stanza che rimbomba.
+- **Naturale.** Interviene poco: un gate leggero, un compressore delicato e nessuna correzione al
+  timbro.
+
+Se muovi un controllo, accanto a **Obiettivo** compare *(modificato)* e a destra **Ripristina**:
+fixomic ricorda le tue modifiche come uno scarto rispetto all'obiettivo, e **Ripristina** le
+toglie. Fa lo stesso un nuovo clic sull'obiettivo già scelto. Se invece scegli un altro obiettivo,
+le tue modifiche si perdono, ma ciò che «Impara» ha misurato resta: cambiare obiettivo non ti
+obbliga a ripetere «Impara».
+
+### I cinque moduli
+
+Sotto, un blocco per modulo, nell'ordine in cui lavorano: gate, equalizzatore (**EQ**),
+**Compressore**, **De-esser** e **Protezione picchi**. Ognuno ha un interruttore, i controlli che
+servono di più e un indicatore. Passando il puntatore sul nome di un modulo compare una riga che
+spiega a che cosa serve.
+
+| Modulo | Controlli principali | Indicatore |
+|---|---|---|
+| Gate | **Soglia** (da che livello la voce passa), **Riduzione** (di quanto abbassa il rumore nelle pause) | Un pallino, pieno quando la voce passa |
+| EQ | **Taglio bassi** e la sua frequenza, **Corpo**, **Fango**, **Presenza**, **Aria** | Nessuno |
+| Compressore | **Soglia**, **Rapporto**, **Guadagno** (di quanto alza la voce dopo averla compressa) | Una barra: quanto abbassa la voce |
+| De-esser | **Soglia**, **Frequenza**, **Riduzione massima** | Una barra: quanto abbassa le "s" |
+| Protezione picchi | **Tetto** (il livello oltre cui la voce non va) | Una barra: quando interviene |
+
+Le riduzioni si leggono come numeri positivi che crescono verso destra: una **Riduzione** del gate
+di 15 dB vuol dire che nelle pause il rumore scende di 15 dB. Un modulo spento non tocca la voce, e
+i suoi controlli restano visibili ma più chiari, e puoi regolarli lo stesso.
+
+Il fondo dell'editor ha **Avanzate**, chiuso all'inizio: aprendolo compaiono tutti gli altri
+parametri, raggruppati per modulo (tempi di attacco e rilascio, ginocchio del compressore, larghezza
+delle bande dell'EQ e così via). Per un uso normale non servono.
+
+L'ordine dei moduli è sempre questo: **gate → EQ → compressore → de-esser →
+protezione dei picchi**.
+
+### Impara la mia voce
+
+I preset partono da valori medi. «Impara» li adatta a te: ascolta il rumore della tua stanza e la tua
+voce per circa 13 secondi, e regola di conseguenza le soglie del gate, quella del compressore e il suo
+guadagno. Ritocca anche un poco il timbro. Serve una volta per microfono.
+
+Prima: sii nel posto e alla distanza dal microfono in cui parli in chiamata, con le cuffie su se le
+usi. Non serve che fixomic sia in uso: se nessuna app sta usando fixomic Mic, fixomic apre il
+microfono da solo per questa prova, e il pallino arancione si accende finché dura.
+
+1. Apri l'editor di fixomic Voce e fai clic su **Impara la mia voce**.
+2. *Resta in silenzio…* Per 3 secondi stai zitto e fermo: fixomic misura il rumore di fondo.
+3. *Leggi ad alta voce, con la voce di sempre:* compare una frase. Leggila ad alta voce, per 10
+   secondi, come parli in chiamata, né più piano né più forte. Una barra mostra quanto manca e un
+   misuratore mostra il livello della voce. La frase è scelta apposta, piena di "s" e
+   di consonanti secche:
+   *«Sei sassi sul sentiero, sotto il sole di settembre: Paolo prende il treno per Pisa, Chiara
+   canta piano e tutti aspettano la sera.»*
+4. *Analizzo la tua voce…* Un attimo.
+5. Compare il risultato: poche righe, in parole semplici, su rumore di fondo, volume della voce,
+   sibilanti e timbro. L'ultima dice quanto ha adattato l'obiettivo, per esempio *Preset adattato:
+   gate da −45 a −48 dB, compressore da −24 a −36 dB, guadagno da +6 a +14 dB*. Con **Fatto** tieni
+   le nuove regolazioni. Con **Annulla** torni a come era tutto prima di «Impara».
+
+«Impara» riparte dall'obiettivo: le regolazioni che avevi cambiato a mano si perdono, e
+*(modificato)* sparisce. Se le rivuoi, **Annulla** nel risultato le rimette, con tutto il resto.
+
+Con **Annulla** al posto di **Impara la mia voce** puoi fermare la prova mentre è in corso: non
+cambia nulla.
+
+Cosa regola e cosa no:
+
+- Adatta le **soglie del gate**, la **soglia** e il **guadagno del compressore**: sono le regolazioni
+  che dipendono da quanto è forte la tua voce e quanto è rumorosa la stanza.
+- Ritocca l'equalizzatore di metà della distanza tra la tua voce e una voce media, mai più di 3
+  dB.
+- **Non** cambia la soglia del de-esser. Il de-esser guarda quanto le "s" sono forti rispetto al
+  resto della voce, non quanto è forte la voce, quindi la soglia dell'obiettivo vale per tutti. Le
+  "s" vengono misurate solo per dirti una cosa nel risultato, per esempio *Sibilanti forti: il
+  de-esser interviene di più*.
+
+Il risultato ti dice anche se qualcosa non va, per esempio:
+
+- *La voce è poco sopra il rumore*: la stanza è troppo rumorosa rispetto alla voce, e il gate resta
+  leggero per non tagliarla. Avvicinati al microfono o alza il volume del microfono in
+  **Impostazioni**.
+- *Il microfono satura: abbassane il volume nelle Impostazioni*. La voce arriva al massimo e
+  distorce (vedi [La voce arriva distorta](#la-voce-arriva-distorta)).
+- *Voce bassa* o *Voce molto forte*: ti dice anche se avvicinarti o alzare il volume, o abbassarlo.
+
+Se non va a buon fine, al posto del risultato c'è il perché, con **Riprova** e **Chiudi**:
+
+- *Non arriva audio a fixomic Voce: controlla il microfono e che fixomic e fixomic Voce non siano in
+  bypass.* Succede se in 5 secondi non arriva nulla: il microfono è scollegato, o fixomic o il plugin
+  sono in bypass. Se fixomic sa perché l'audio non arriva (un problema del microfono, o il bypass di
+  tutto fixomic), il messaggio lo dice con le parole della riga di stato del pannello, per esempio
+  *Non arriva audio a fixomic Voce. Questo microfono non supporta 48 kHz.* oppure *Non arriva audio a
+  fixomic Voce. Bypass — audio non elaborato.*
+- *Non ti ho sentito abbastanza: riprova più vicino al microfono.* Nella lettura c'era troppo poco
+  parlato.
+- *Il microfono è cambiato durante «Impara»: riprova.* Hai scelto un altro microfono mentre ascoltava.
+
+Sotto il pulsante, una riga dice se c'è già una misura per il microfono in uso, per esempio
+*Regolato sulla tua voce · Scarlett 2i2 USB · 7 dic*, oppure *Non ancora regolato su questo
+microfono*. Le misure si salvano **per microfono**, riconosciuto dal dispositivo e dal canale che usi, e si
+ritrovano da sole quando riscegli quel microfono. Se il microfono ha un volume che
+macOS può regolare e lo cambi dopo «Impara», fixomic ne tiene conto.
+
+#### Quando ripeterlo
+
+Ripeti «Impara» quando:
+
+- **cambi microfono** (o canale), perché ogni microfono ha il suo rumore e il suo timbro;
+- **aggiungi dei plugin prima di fixomic Voce**: «Impara» ascolta la voce com'è quando arriva al
+  plugin, quindi dopo gli altri plugin che lo precedono;
+- cambi stanza, o la posizione del microfono.
+
+Il suggerimento compare anche passando il puntatore sul pulsante: *Ripetilo se cambi microfono o se
+metti altri plugin prima di fixomic Voce.*
+
+### In Discord e in Zoom
+
+fixomic Voce porta già la voce a un volume costante, con il compressore. Se anche l'app di chiamata
+regola il volume da sola, i due si rincorrono e la voce sale e scende. Nella tua app di chiamata
+spegni il controllo automatico del guadagno:
+
+- **Discord**, **Impostazioni utente → Voce e video**: il controllo automatico del guadagno.
+- **Zoom**, **Impostazioni → Audio**: la regolazione automatica del volume del microfono.
+
+La soppressione del rumore dell'app (in Discord l'opzione *Krisp*) è un'altra cosa, e fixomic Voce
+non la sostituisce: il gate abbassa il rumore nelle pause, non quello che resta sotto la voce mentre
+parli. In una stanza rumorosa, con un ventilatore o la strada, può servire: prova con e senza, e
+tieni quello che suona meglio. Se le parole arrivano tagliate, spegnila.
+
+Se hai già un compressore o Nectar dopo fixomic Voce, tienili pure: lavoreranno su una voce già
+pulita.
+
 ## Impostazioni
 
 Fai clic su **Impostazioni…** in fondo al pannello. La freccia in alto a sinistra, o Esc, torna al
@@ -436,6 +619,17 @@ pannello.
   c'è). Se il microfono scelto è scollegato, resta nell'elenco come *nome — non collegato*. Se il
   microfono ha più ingressi, per esempio una scheda audio, sotto compare **Canale**: scegli quello
   a cui è collegato il microfono (*Canale 1*, *Canale 2*…). fixomic usa un solo canale.
+
+  Quando il microfono scelto è collegato, sotto ci sono **Volume** e **Livello**:
+  - **Volume** è il volume d'ingresso del microfono in macOS, con il suo valore in dB a destra. È
+    lo stesso di *Impostazioni di Sistema → Suono → Ingresso* e di *Configurazione Audio MIDI*: vale
+    anche per le altre app. Lì macOS lo fa regolare solo per l'ingresso predefinito, qui lo regoli
+    anche quando non lo è. Se macOS non può regolare il volume del microfono, il cursore non c'è
+    e compare *macOS non può regolare il volume di questo microfono.*
+  - **Livello** è il livello del microfono, come **Ingresso** nel pannello, così regoli il volume
+    guardandolo. Si muove solo mentre un'app usa fixomic Mic. Se il microfono satura, sotto compare
+    in rosso *Il segnale satura: abbassa il volume finché, quando parli, il livello non arriva più
+    al rosso.*
 - **Frequenza di campionamento.** Sempre *48 kHz*. Se il microfono scelto non la supporta, qui
   compare *Questo microfono non supporta 48 kHz*.
 - **Buffer.** Quanti campioni fixomic elabora alla volta: *64 · 1,3 ms*, *128 · 2,7 ms* (il
@@ -490,7 +684,8 @@ flowchart LR
    resto, e vanno tolte anche quelle.
 3. **La catena di plugin.** La voce pulita passa nei plugin, nell'ordine della catena. La
    cancellazione viene prima dei plugin perché gate, compressori e saturatori cambiano il suono in
-   modo non lineare, e dopo di loro l'eco non si potrebbe più riconoscere.
+   modo non lineare, e dopo di loro l'eco non si potrebbe più riconoscere. Se aggiungi
+   [fixomic Voce](#fixomic-voce), viene messo per primo.
 4. **Il driver.** fixomic scrive il risultato in fixomic Bridge, l'uscita nascosta del driver, e il
    driver lo fa uscire da fixomic Mic.
 5. **Le app.** Discord, Zoom e le altre leggono fixomic Mic come un microfono qualsiasi.
@@ -573,6 +768,27 @@ La catena e le impostazioni restano.
   possono silenziare l'audio che fixomic manda a fixomic Mic: escludi fixomic da quelle utility.
 - Controlla che l'app di chiamata non ti abbia messo in muto, e che fixomic sia aperto: senza
   fixomic, fixomic Mic dà silenzio.
+
+### La voce arriva distorta
+
+Se gli altri ti sentono "rotto" o gracchiante, di solito il microfono satura: il suo volume in macOS
+è troppo alto e il segnale arriva al massimo prima di qualsiasi plugin. fixomic se ne accorge da
+solo mentre lo usi: l'icona nella barra dei menu prende il punto esclamativo e il pannello mostra
+*Il microfono satura: chi ti ascolta sente la voce distorta.* Il suo pulsante **Regola il volume**
+apre le impostazioni:
+
+1. Tieni aperta l'app di chiamata, così fixomic è *Attivo* e **Livello** si muove.
+2. Parla come in chiamata e abbassa **Volume** finché il livello non arriva più al rosso. Un buon
+   punto: la voce normale arriva tra le tacche −20 e −10, quella più forte resta sotto il rosso.
+
+Il microfono delle cuffie sul jack del MacBook, per esempio, arriva fino a +12 dB: spesso basta 0 dB. Se il
+microfono non ha un volume che macOS può regolare, abbassalo dal microfono stesso o dalla sua app.
+Se satura solo **Uscita**, la colpa è di un plugin: abbassane il guadagno.
+
+Non riesci a scegliere il microfono in *Impostazioni di Sistema → Suono → Ingresso*, perché la
+scelta torna subito su un altro? Di solito un'altra app impone il suo ingresso preferito, per
+esempio un'utility che gestisce i dispositivi audio. Con fixomic non serve: il volume lo regoli
+dalle sue impostazioni.
 
 ### fixomic Mic non compare nelle app
 

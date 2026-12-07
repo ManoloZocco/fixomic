@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 
 namespace fixomic::mac {
 
@@ -68,6 +69,76 @@ std::optional<AudioObjectID> findDeviceByUid(const juce::String& uid)
     if (status != noErr || device == kAudioObjectUnknown)
         return std::nullopt;
     return device;
+}
+
+// ---- input volume ------------------------------------------------------------------------------
+
+std::optional<AudioObjectPropertyElement> volumeElement(bool mainSettable, const std::vector<bool>& channelSettable,
+                                                        int channel)
+{
+    if (mainSettable)
+        return kAudioObjectPropertyElementMain;
+    if (channel >= 0 && static_cast<size_t>(channel) < channelSettable.size()
+        && channelSettable[static_cast<size_t>(channel)])
+        return static_cast<AudioObjectPropertyElement>(channel + 1);
+    return std::nullopt;
+}
+
+namespace {
+
+bool volumeSettable(AudioObjectID device, AudioObjectPropertyElement element)
+{
+    const auto addr = util::address(kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeInput, element);
+    if (!AudioObjectHasProperty(device, &addr))
+        return false;
+    Boolean settable = false;
+    return AudioObjectIsPropertySettable(device, &addr, &settable) == noErr && settable;
+}
+
+std::optional<Float32> volumeProperty(AudioObjectID device, AudioObjectPropertySelector selector,
+                                      AudioObjectPropertyElement element)
+{
+    const auto addr = util::address(selector, kAudioObjectPropertyScopeInput, element);
+    Float32 value = 0.0f;
+    UInt32 size = sizeof(value);
+    if (AudioObjectGetPropertyData(device, &addr, 0, nullptr, &size, &value) != noErr || size != sizeof(value)
+        || !std::isfinite(value))
+        return std::nullopt;
+    return value;
+}
+
+} // namespace
+
+std::optional<AudioObjectPropertyElement> inputVolumeElement(AudioObjectID device, int channel)
+{
+    if (device == kAudioObjectUnknown)
+        return std::nullopt;
+    if (volumeSettable(device, kAudioObjectPropertyElementMain))
+        return kAudioObjectPropertyElementMain;
+    std::vector<bool> channels(static_cast<size_t>(std::max(0, util::channelCount(device, kAudioObjectPropertyScopeInput))),
+                               false);
+    if (channel >= 0 && static_cast<size_t>(channel) < channels.size())
+        channels[static_cast<size_t>(channel)] =
+            volumeSettable(device, static_cast<AudioObjectPropertyElement>(channel + 1));
+    return volumeElement(false, channels, channel);
+}
+
+std::optional<InputVolume> inputVolume(AudioObjectID device, AudioObjectPropertyElement element)
+{
+    const auto scalar = volumeProperty(device, kAudioDevicePropertyVolumeScalar, element);
+    if (!scalar)
+        return std::nullopt;
+    return InputVolume{std::clamp(*scalar, 0.0f, 1.0f),
+                       volumeProperty(device, kAudioDevicePropertyVolumeDecibels, element)};
+}
+
+bool setInputVolume(AudioObjectID device, AudioObjectPropertyElement element, float scalar)
+{
+    if (!std::isfinite(scalar))
+        return false;
+    Float32 value = std::clamp(scalar, 0.0f, 1.0f);
+    const auto addr = util::address(kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeInput, element);
+    return AudioObjectSetPropertyData(device, &addr, 0, nullptr, sizeof(value), &value) == noErr;
 }
 
 namespace {

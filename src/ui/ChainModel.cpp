@@ -1,6 +1,7 @@
 #include "ui/ChainModel.h"
 
 #include "ui/StatusModel.h"
+#include "voice/VoiceProcessor.h"
 
 #include <CoreFoundation/CoreFoundation.h>
 
@@ -60,6 +61,7 @@ std::vector<int> filterEffects(const std::vector<juce::PluginDescription>& effec
 }
 
 juce::String effectDetail(const juce::PluginDescription& effect) {
+    if (voice::VoiceProcessor::isVoice(effect)) return utf8("Incluso in fixomic");
     const juce::String format = effect.pluginFormatName == "AudioUnit" ? juce::String("AU") : effect.pluginFormatName;
     if (effect.manufacturerName.isEmpty()) return format;
     return effect.manufacturerName + utf8(" · ") + format;
@@ -115,7 +117,9 @@ juce::String formatSlotLatency(int latencySamples, double sampleRate) {
 juce::String slotDetail(const PluginChain::SlotInfo& slot, double sampleRate) {
     if (slot.missing) return "Plugin non trovato";
     if (slot.bypassed) return "In bypass";
-    return formatSlotLatency(slot.latencySamples, sampleRate);
+    const auto latency = formatSlotLatency(slot.latencySamples, sampleRate);
+    if (slot.summary.isEmpty()) return latency;
+    return latency.isEmpty() ? slot.summary : slot.summary + utf8(" · ") + latency;
 }
 
 } // namespace fixomic::ui

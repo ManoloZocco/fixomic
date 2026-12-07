@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "ui/ChainModel.h"
+#include "voice/VoiceProcessor.h"
 
 #include <optional>
 #include <vector>
@@ -185,4 +186,23 @@ TEST_CASE("chainLatencySamples sums the slots that process", "[ui][chainmodel]")
     REQUIRE(chainLatencySamples({{"Gate", false, false, 48}, {"EQ", false, false, 64}}) == 112);
     // Bypassed and missing slots add nothing, whatever they report.
     REQUIRE(chainLatencySamples({{"Gate", false, false, 48}, {"EQ", true, false, 64}, {"Old", false, true, 32}}) == 48);
+}
+
+TEST_CASE("The built-in plugin is described as included, and a row with a summary shows it before the latency",
+          "[ui][chainmodel][voice]") {
+    REQUIRE(effectDetail(fixomic::voice::VoiceProcessor::description()) == utf8("Incluso in fixomic"));
+    // Third-party plugins keep the manufacturer and format.
+    REQUIRE(effectDetail(effect("Nectar 4 Gate", "iZotope")) == utf8("iZotope · VST3"));
+
+    const auto row = [](bool bypassed, bool missing, int latency, const char* summary) {
+        return PluginChain::SlotInfo{"fixomic Voce", bypassed, missing, latency, utf8(summary)};
+    };
+    REQUIRE(slotDetail(row(false, false, 144, "Chiara in chiamata")) == utf8("Chiara in chiamata · 3,0 ms"));
+    REQUIRE(slotDetail(row(false, false, 0, "Chiara in chiamata")) == utf8("Chiara in chiamata"));
+    REQUIRE(slotDetail(row(false, false, 144, "Chiara in chiamata (modificato)")) ==
+            utf8("Chiara in chiamata (modificato) · 3,0 ms"));
+    REQUIRE(slotDetail(row(true, false, 144, "Chiara in chiamata")) == "In bypass");
+    REQUIRE(slotDetail(row(false, true, 144, "Chiara in chiamata")) == "Plugin non trovato");
+    // Without a summary the row is what it was.
+    REQUIRE(slotDetail(row(false, false, 48, "")) == "1,0 ms");
 }

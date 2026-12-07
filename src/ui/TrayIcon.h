@@ -50,7 +50,9 @@ public:
     std::function<void(bool open)> onMenuChanged;   // the menu opened / closed (diagnostics)
 
     // The template image of a state: 20 x 20 pt drawn at 2x, black on transparent (macOS tints it).
-    static juce::Image iconImage(StatusKind);
+    // `clipping`: the microphone clips; the active and bypass icons then carry the problem icon's "!"
+    // badge (the voice goes out, distorted). The other states run no microphone: unchanged.
+    static juce::Image iconImage(StatusKind, bool clipping = false);
 
     void mouseDown(const juce::MouseEvent&) override;
 
@@ -62,13 +64,22 @@ private:
 
     AppController& app_;
     StatusModel model_;
-    std::optional<StatusKind> iconShown_;
+    struct IconLook {
+        StatusKind kind;
+        bool clipping;
+        bool operator==(const IconLook&) const = default;
+    };
+    std::optional<IconLook> iconShown_;
     bool menuShowing_ = false;
     juce::TimedCallback menuTimer_{[this] { openMenu(); }};   // one-shot: kMenuDelayMs after showMenu()
     MainPanelWindow window_;
 };
 
-// The four icons side by side with their names, for the --snapshot developer command.
+// The status item's tooltip: "fixomic", or "fixomic — il microfono satura".
+juce::String trayTooltip(bool clipping);
+
+// The icons side by side with their names (the four states, then the active one while the
+// microphone clips), for the --snapshot developer command.
 std::unique_ptr<juce::Component> createTrayIconSheet();
 
 } // namespace fixomic::ui

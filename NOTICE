@@ -64,3 +64,67 @@ Used only to build and test, not distributed
   its Licenses folder contains it.
   License: BSL-1.0
   https://github.com/catchorg/Catch2
+
+
+Algorithms and reference data
+-----------------------------
+
+fixomic Voce (src/voice/) is written for fixomic and is under fixomic's licence. No third-party code
+was copied into it. What follows are the published algorithms and the reference numbers it was
+written from, with the licence of each work. Where a project below is GPL-licensed, that licence
+covers its code, which is not in fixomic; an algorithm is not code. None of their code is in
+fixomic.app, so no licence text for them is shipped in it.
+
+- State variable filter (the equalizer's and the de-esser's filters)
+  Andrew Simper (Cytomic), "Linear Trapezoidal Integrated SVF" (technical paper, 2013).
+  https://cytomic.com/technical-papers/
+  A published paper; no software licence.
+
+- Compressor curve (soft knee, level detection, attack and release smoothing)
+  D. Giannoulis, M. Massberg, J. D. Reiss, "Digital Dynamic Range Compressor Design: A Tutorial and
+  Analysis", Journal of the Audio Engineering Society 60(6), 2012. A published paper.
+  Ardour's a-comp plug-in is a reference implementation of the same curve (Ardour,
+  libs/plugins/a-comp.lv2, License: GPL-2.0-or-later). https://ardour.org
+
+- Noise gate (open and close thresholds, hold, limited reduction)
+  The state machine of OBS Studio's noise gate filter (plugins/obs-filters/noise-gate-filter.c,
+  License: GPL-2.0-or-later). https://github.com/obsproject/obs-studio
+  The limited reduction (a range in dB instead of silence), as in the gate of the Linux Studio
+  Plugins project (lsp-plugins-gate, License: LGPL-3.0-or-later).
+  https://github.com/lsp-plugins/lsp-plugins-gate
+
+- Equalizer (filters with smoothed parameters)
+  Ardour's a-eq plug-in, which is built on Simper's SVF (libs/plugins/a-eq.lv2,
+  License: GPL-2.0-or-later). https://ardour.org
+
+- De-esser (a dynamic high band with relative detection)
+  The approach of ZamDynamicEQ (zam-plugins, plugins/ZamDynamicEQ, License: GPL-2.0-or-later)
+  https://github.com/zamaudio/zam-plugins
+  and of FxmeFX's FxmeDeEsser (License: AGPL-3.0-or-later from FxmeFX 0.4.0; earlier releases
+  LGPL-3.0). https://github.com/odoare/FxmeFX
+
+- Peak limiter (look-ahead, "peak hold plus moving average")
+  Signalsmith Audio, "Designing a straightforward limiter" (2022).
+  https://signalsmith-audio.co.uk/writing/2022/limiter/
+  License: MIT.
+
+- Average speech spectrum used by "Impara la mia voce"
+  D. Byrne et al., "An international comparison of long-term average speech spectra", Journal of the
+  Acoustical Society of America 96(4), 1994. The 25 third-octave levels (63 Hz to 16 kHz) are in
+  src/voice/VoiceAnalysis.h as numbers; reference data, not code.
+
+- Starting values of the four presets
+  Chosen from these public examples and guides, then tuned by ear. Only numbers were taken (a
+  threshold, a ratio, a frequency); no preset file or code was copied.
+  - The EasyEffects input preset "Masc NPR Voice + Noise Reduction" by jtrv (a GitHub gist; no
+    licence stated). https://gist.github.com/jtrv/47542c8be6345951802eebcf9dc7da31
+  - OBS Studio's default noise gate and compressor settings (plugins/obs-filters,
+    License: GPL-2.0-or-later). https://github.com/obsproject/obs-studio
+  - vocalis, a voice chain for PipeWire (License: GPL-3.0-or-later).
+    https://github.com/geodro/vocalis
+  - stream-mic, microphone processing for live streaming (License: Apache-2.0).
+    https://github.com/koshizuow/stream-mic
+  - iZotope's documentation of Nectar 4's Vocal Assistant, also the model for the flow of
+    "Impara la mia voce". https://docs.izotope.com/nectar4/en/assistant/
+    Documentation; no software licence.
+  - RØDE's published guides to setting up a microphone for voice. Guides; no software licence.

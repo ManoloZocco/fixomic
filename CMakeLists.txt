@@ -25,6 +25,7 @@ include(cmake/Dependencies.cmake)
 
 # ---- core library (everything except src/app and the UI on top of it) --------------------------
 add_library(fixomic_core STATIC
+    src/core/ClipWatch.cpp
     src/core/Config.cpp
     src/core/ConfigStore.cpp
     src/core/LatencyBudget.cpp
@@ -32,6 +33,13 @@ add_library(fixomic_core STATIC
     src/dsp/PluginChain.cpp
     src/dsp/ProcessingGraph.cpp
     src/engine/EngineController.cpp
+    src/voice/VoiceDsp.cpp
+    src/voice/Dynamics.cpp
+    src/voice/Tone.cpp
+    src/voice/VoiceSettings.cpp
+    src/voice/VoiceAnalysis.cpp
+    src/voice/VoiceProcessor.cpp
+    src/voice/VoiceChain.cpp
     src/platform/mac/CoreAudioDevices.mm
     src/platform/mac/SystemAudioTap.mm
     src/platform/mac/AggregateIO.mm
@@ -140,6 +148,7 @@ add_library(fixomic_app_lib STATIC
     src/ui/Snapshot.cpp
     src/ui/Theme.cpp
     src/ui/TrayIcon.cpp
+    src/ui/VoiceEditor.cpp
 )
 target_link_libraries(fixomic_app_lib
     PUBLIC
@@ -247,6 +256,13 @@ add_executable(fixomic_tests
     tests/ConfigTests.cpp
     tests/FrameFifoTests.cpp
     tests/AecStageTests.cpp
+    tests/VoiceDspTests.cpp
+    tests/VoiceDynamicsTests.cpp
+    tests/VoiceToneTests.cpp
+    tests/VoiceSettingsTests.cpp
+    tests/VoiceProcessorTests.cpp
+    tests/VoiceAnalysisTests.cpp
+    tests/VoiceChainTests.cpp
     tests/PluginChainTests.cpp
     tests/LatencyBudgetTests.cpp
     tests/ProcessingGraphTests.cpp
@@ -263,6 +279,8 @@ add_executable(fixomic_tests
     tests/SetupModelTests.cpp
     tests/SetupViewTests.cpp
     tests/MainPanelTests.cpp
+    tests/VoiceEditorTests.cpp
+    tests/VoiceBenchmark.cpp
     tests/support/AllocCounter.cpp
 )
 target_include_directories(fixomic_tests PRIVATE tests)

@@ -49,13 +49,14 @@ public:
     void scanAsync(std::function<void()> onDone);
     bool isScanning() const;
 
-    // Every known type that is neither an instrument nor without audio input, sorted by name
-    // (case-insensitive), then format.
+    // fixomic Voce (built in, whatever the cache holds), then every known type that is neither an
+    // instrument nor without audio input, sorted by name (case-insensitive), then format.
     std::vector<juce::PluginDescription> effects() const;
     juce::StringArray blacklisted() const;
 
     // Creates instances synchronously on the message thread with this catalog's formats (the
     // catalog must outlive the factory). sampleRate / blockSize <= 0 fall back to 48 kHz / 128.
+    // fixomic Voce is created here too (it is no AU or VST3).
     PluginFactory factory();
 
     // Command-line id of the worker: the worker is launched with `--scan-worker:<pipe name>`.

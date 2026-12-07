@@ -10,6 +10,7 @@
 #include <algorithm>
 
 #include "plugins/PluginCatalog.h"
+#include "voice/VoiceProcessor.h"
 
 using fixomic::PluginCatalog;
 
@@ -48,6 +49,13 @@ std::vector<juce::String> names(const std::vector<juce::PluginDescription>& type
     std::vector<juce::String> out;
     for (const auto& d : types) out.push_back(d.name);
     return out;
+}
+
+// What the catalog lists besides the built-in fixomic Voce (see the tests at the end).
+std::vector<juce::PluginDescription> scannedEffects(const PluginCatalog& catalog) {
+    auto effects = catalog.effects();
+    std::erase_if(effects, [](const juce::PluginDescription& d) { return fixomic::voice::VoiceProcessor::isVoice(d); });
+    return effects;
 }
 
 struct TempDir {
@@ -111,7 +119,7 @@ TEST_CASE("PluginCatalog effects() excludes instruments and sorts by name", "[ca
                        description("alpha EQ", false), description("Tone Generator", false, 0)});
 
     PluginCatalog catalog(cache);
-    REQUIRE(names(catalog.effects()) == std::vector<juce::String>{"alpha EQ", "Zeta Delay"});
+    REQUIRE(names(scannedEffects(catalog)) == std::vector<juce::String>{"alpha EQ", "Zeta Delay"});
 }
 
 TEST_CASE("PluginCatalog reads the KnownPluginList cache, blacklist included", "[catalog]") {
@@ -121,7 +129,7 @@ TEST_CASE("PluginCatalog reads the KnownPluginList cache, blacklist included", "
     writeCache(cache, {description("Gate", false)}, {"/bad/Crasher.vst3"});
 
     PluginCatalog catalog(cache);
-    REQUIRE(names(catalog.effects()) == std::vector<juce::String>{"Gate"});
+    REQUIRE(names(scannedEffects(catalog)) == std::vector<juce::String>{"Gate"});
     REQUIRE(catalog.blacklisted() == juce::StringArray{"/bad/Crasher.vst3"});
 }
 
@@ -131,11 +139,11 @@ TEST_CASE("PluginCatalog with a missing or corrupt cache starts empty", "[catalo
     const auto cache = tmp.dir.getChildFile("plugins.xml");
     {
         PluginCatalog catalog(cache);
-        REQUIRE(catalog.effects().empty());
+        REQUIRE(scannedEffects(catalog).empty());
     }
     REQUIRE(cache.replaceWithText("<not xml"));
     PluginCatalog catalog(cache);
-    REQUIRE(catalog.effects().empty());
+    REQUIRE(scannedEffects(catalog).empty());
 }
 
 TEST_CASE("PluginCatalog scans out of process and writes the cache", "[catalog][scan]") {
@@ -149,7 +157,7 @@ TEST_CASE("PluginCatalog scans out of process and writes the cache", "[catalog][
         PluginCatalog catalog(cache, testOptions(tmp));
         REQUIRE(scanAndWait(catalog));
         REQUIRE_FALSE(catalog.isScanning());
-        const auto effects = catalog.effects();
+        const auto effects = scannedEffects(catalog);
         REQUIRE(names(effects) == std::vector<juce::String>{"fixomic-fake-effect Comp"});
         REQUIRE(effects[0].fileOrIdentifier == effect.getFullPathName());
         REQUIRE(catalog.blacklisted().isEmpty());
@@ -161,7 +169,7 @@ TEST_CASE("PluginCatalog scans out of process and writes the cache", "[catalog][
     reread.recreateFromXml(*juce::parseXML(cache));
     REQUIRE(reread.getNumTypes() == 2);
     PluginCatalog again(cache);
-    REQUIRE(names(again.effects()) == std::vector<juce::String>{"fixomic-fake-effect Comp"});
+    REQUIRE(names(scannedEffects(again)) == std::vector<juce::String>{"fixomic-fake-effect Comp"});
 }
 
 TEST_CASE("PluginCatalog blacklists a plugin that crashes the worker and keeps scanning", "[catalog][scan]") {
@@ -177,7 +185,7 @@ TEST_CASE("PluginCatalog blacklists a plugin that crashes the worker and keeps s
         REQUIRE(scanAndWait(catalog));
         REQUIRE(catalog.blacklisted() == juce::StringArray{crasher.getFullPathName()});
         // Scanned in name order: one effect before the crash, one after (on a relaunched worker).
-        REQUIRE(names(catalog.effects())
+        REQUIRE(names(scannedEffects(catalog))
                 == std::vector<juce::String>{"0 fixomic-fake-effect Before", "b fixomic-fake-effect After"});
     }
 
@@ -188,7 +196,7 @@ TEST_CASE("PluginCatalog blacklists a plugin that crashes the worker and keeps s
     REQUIRE(catalog.blacklisted() == juce::StringArray{crasher.getFullPathName()});
     REQUIRE(scanAndWait(catalog));
     REQUIRE(catalog.blacklisted() == juce::StringArray{crasher.getFullPathName()});
-    REQUIRE(catalog.effects().size() == 2);
+    REQUIRE(scannedEffects(catalog).size() == 2);
 }
 
 TEST_CASE("PluginCatalog blacklists a plugin that hangs the worker past the timeout", "[catalog][scan]") {
@@ -201,7 +209,7 @@ TEST_CASE("PluginCatalog blacklists a plugin that hangs the worker past the time
     PluginCatalog catalog(cache, testOptions(tmp, 2));
     REQUIRE(scanAndWait(catalog));
     REQUIRE(catalog.blacklisted() == juce::StringArray{hanger.getFullPathName()});
-    REQUIRE(names(catalog.effects()) == std::vector<juce::String>{"b fixomic-fake-effect After"});
+    REQUIRE(names(scannedEffects(catalog)) == std::vector<juce::String>{"b fixomic-fake-effect After"});
 }
 
 TEST_CASE("PluginCatalog destroyed mid-scan stops without blacklisting", "[catalog][scan]") {
@@ -231,4 +239,48 @@ TEST_CASE("PluginCatalog factory reports an error for a plugin that cannot be lo
     auto instance = catalog.factory()(description("Nowhere", false), 48000.0, 128, error);
     REQUIRE(instance == nullptr);
     REQUIRE(error.isNotEmpty());
+}
+
+// ---- fixomic Voce -----------------------------------------------------------------------------
+
+TEST_CASE("PluginCatalog lists fixomic Voce first, even with an empty cache and no scan", "[catalog][voice]") {
+    juce::ScopedJuceInitialiser_GUI juce;
+    TempDir tmp;
+    const auto cache = tmp.dir.getChildFile("plugins.xml");
+
+    SECTION("empty cache") {
+        PluginCatalog catalog(cache);
+        const auto effects = catalog.effects();
+        REQUIRE(effects.size() == 1);
+        REQUIRE(fixomic::voice::VoiceProcessor::isVoice(effects[0]));
+        REQUIRE(effects[0].name == "fixomic Voce");
+    }
+    SECTION("before the sorted plugins, whatever their names") {
+        writeCache(cache, {description("Zeta Delay", false), description("Aardvark EQ", false),
+                           description("Big Synth", true)});
+        PluginCatalog catalog(cache);
+        REQUIRE(names(catalog.effects()) ==
+                std::vector<juce::String>{"fixomic Voce", "Aardvark EQ", "Zeta Delay"});
+    }
+}
+
+TEST_CASE("PluginCatalog's factory creates fixomic Voce, ready to play, and the blacklist never holds it",
+          "[catalog][voice]") {
+    juce::ScopedJuceInitialiser_GUI juce;
+    TempDir tmp;
+    PluginCatalog catalog(tmp.dir.getChildFile("plugins.xml"));
+
+    juce::String error;
+    auto instance = catalog.factory()(fixomic::voice::VoiceProcessor::description(), 48000.0, 128, error);
+    REQUIRE(instance != nullptr);
+    REQUIRE(error.isEmpty());
+    auto* voice = dynamic_cast<fixomic::voice::VoiceProcessor*>(instance.get());
+    REQUIRE(voice != nullptr);
+    REQUIRE(voice->getSampleRate() == 48000.0);
+    REQUIRE(voice->getBlockSize() == 128);
+    REQUIRE(voice->getTotalNumInputChannels() == 1);
+    REQUIRE(voice->getLatencySamples() == 144);
+
+    for (const auto& entry : catalog.blacklisted()) REQUIRE_FALSE(entry.contains("fixomic:voce"));
+    REQUIRE(catalog.blacklisted().isEmpty());
 }

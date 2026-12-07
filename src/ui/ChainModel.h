@@ -26,7 +26,7 @@ bool matchesSearch(const juce::PluginDescription& effect, const juce::String& qu
 std::vector<int> filterEffects(const std::vector<juce::PluginDescription>& effects, const juce::String& query);
 
 // A picker row's secondary text: "iZotope · VST3", "Apple · AU" (AudioUnit shortened); the format
-// alone without a manufacturer.
+// alone without a manufacturer. "Incluso in fixomic" for fixomic Voce.
 juce::String effectDetail(const juce::PluginDescription&);
 
 // What the picker says about its list. `list` takes the list's place when it shows nothing ("" when
@@ -64,7 +64,8 @@ int chainLatencySamples(const std::vector<PluginChain::SlotInfo>&);
 juce::String formatSlotLatency(int latencySamples, double sampleRate = kChainSampleRate);
 
 // A chain row's secondary text: "Plugin non trovato" for a missing slot, "In bypass" for a
-// bypassed one (it adds no latency), else its latency (formatSlotLatency).
+// bypassed one (it adds no latency), else its summary (fixomic Voce's preset) and its latency
+// (formatSlotLatency), "Chiara in chiamata · 3,0 ms"; whichever of the two there is.
 juce::String slotDetail(const PluginChain::SlotInfo&, double sampleRate = kChainSampleRate);
 
 } // namespace fixomic::ui

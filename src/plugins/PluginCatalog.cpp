@@ -1,5 +1,7 @@
 #include "plugins/PluginCatalog.h"
 
+#include "voice/VoiceProcessor.h"
+
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -317,6 +319,8 @@ std::vector<juce::PluginDescription> PluginCatalog::effects() const {
         if (const int c = a.name.compareIgnoreCase(b.name); c != 0) return c < 0;
         return a.pluginFormatName < b.pluginFormatName;
     });
+    // fixomic Voce is built in: always there, never scanned, first.
+    out.insert(out.begin(), voice::VoiceProcessor::description());
     return out;
 }
 
@@ -328,6 +332,14 @@ juce::StringArray PluginCatalog::blacklisted() const {
 PluginFactory PluginCatalog::factory() {
     return [this](const juce::PluginDescription& description, double sampleRate, int blockSize,
                   juce::String& error) -> std::unique_ptr<juce::AudioPluginInstance> {
+        if (voice::VoiceProcessor::isVoice(description)) {
+            auto voice = std::make_unique<voice::VoiceProcessor>();
+            const double rate = sampleRate > 0.0 ? sampleRate : 48000.0;
+            const int block = blockSize > 0 ? blockSize : 128;
+            voice->setRateAndBufferSizeDetails(rate, block);
+            voice->prepareToPlay(rate, block);
+            return voice;
+        }
         // `error` is only technical detail for the caller to show in parentheses; it may stay empty.
         return formats_.createPluginInstance(description, sampleRate > 0.0 ? sampleRate : 48000.0,
                                              blockSize > 0 ? blockSize : 128, error);

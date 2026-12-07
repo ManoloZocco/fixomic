@@ -18,6 +18,7 @@ shows them, in italics or bold, followed by a translation in brackets where it h
 - [Choosing fixomic Mic in your apps](#choosing-fixomic-mic-in-your-apps): Discord, Zoom, Teams, Meet, OBS, FaceTime
 - [The panel](#the-panel)
 - [Plugins](#plugins)
+- [fixomic Voce](#fixomic-voce): the included plugin, with four goals and «Impara la mia voce»
 - [Settings](#settings)
 - [The icon's menu](#the-icons-menu)
 - [How it works](#how-it-works)
@@ -285,15 +286,18 @@ Notices on a coloured background can appear under the route. For example, when t
 not arrive (*Permesso audio di sistema negato: la cancellazione dell'eco è disattivata. …*, system
 audio permission denied: echo cancellation is off), or when a plugin did not load at launch. Some
 have an **Apri Impostazioni** (open Settings) button, which opens the right page of System Settings.
-When there are more than two launch notices, they are merged into one: *N avvisi all’avvio: …*
+When the microphone clips, *Il microfono satura: chi ti ascolta sente la voce distorta.* (the
+microphone clips: whoever listens hears your voice distorted) appears, with a **Regola il volume**
+(adjust the volume) button (see [My voice sounds distorted](#my-voice-sounds-distorted)). When there are more than two launch notices, they are merged into one: *N avvisi all’avvio: …*
 (N notices at launch).
 
 ### Levels
 
 **Ingresso** (input) is the microphone's level. **Uscita** (output) is what comes out of fixomic Mic,
 after echo cancellation and the plugins. The scale goes from −60 dB (empty bar) to 0 dB, with marks
-at −40, −20 and −10. If a bar turns red, the signal is close to the maximum (above −1 dB): lower the
-microphone's gain or adjust the plugins. The bars move only while fixomic is *Attivo*.
+at −40, −20 and −10. If a bar turns red, the signal is close to the maximum (above −1 dB). If it is
+**Ingresso**, lower the microphone's volume in **Impostazioni → Microfono → Volume**; if only
+**Uscita** turns red, adjust the plugins. The bars move only while fixomic is *Attivo*.
 
 ### Echo cancellation
 
@@ -330,7 +334,7 @@ The icon shows the status even when the panel is closed:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/tray-dark.png">
-  <img src="screenshots/tray-light.png" width="352" alt="fixomic's four icons: Attivo, In attesa, Bypass, Problema">
+  <img src="screenshots/tray-light.png" width="440" alt="fixomic's icons: Attivo, In attesa, Bypass, Problema, Satura">
 </picture>
 
 - **Attivo** (active): the microphone is filled.
@@ -338,6 +342,10 @@ The icon shows the status even when the panel is closed:
 - **Bypass**: a bar crosses the microphone.
 - **Problema** (problem): an exclamation mark at the bottom right. The microphone is missing, the
   driver is not installed, the microphone does not support 48 kHz, or there is an error.
+- **Satura** (clipping): the filled microphone with the exclamation mark. Your voice goes out, but the
+  microphone clips and whoever listens hears it distorted (see
+  [My voice sounds distorted](#my-voice-sounds-distorted)). The same mark appears on the bypass icon.
+  Hovering over the icon shows *fixomic — il microfono satura*.
 
 ## Plugins
 
@@ -356,15 +364,18 @@ Each row has, from the left: the drag handle (six dots), the name, the plugin's 
 ### Adding a plugin
 
 1. Click **+ Aggiungi plugin** (add plugin), under the chain. With an empty chain the panel says
-   *Nessun plugin: aggiungine uno per trattare la voce.* (no plugins: add one to treat your voice).
+   *Nessun plugin: aggiungi fixomic Voce per pulire e bilanciare la voce, o un tuo plugin.* (no
+   plugins: add fixomic Voce to clean and balance your voice, or one of your own).
 2. **Aggiungi plugin** appears in place of the chain, with a search field. Type part of the name or
    of the maker (*Cerca per nome o produttore*, search by name or maker). Case and accents do not
    matter; if you type several words, all of them must match.
 3. Click the plugin, or select it with the ↑ ↓ arrows and press Return. The plugin is added at the
    end of the chain.
 
-Each row in the list shows the name, the maker and the format, *AU* or *VST3*. Esc, or the arrow at
-the top left, goes back to the chain without adding anything. If a plugin fails to load, *Impossibile
+Each row in the list shows the name, the maker and the format, *AU* or *VST3*. The first is
+**fixomic Voce**, the plugin included in fixomic (see [fixomic Voce](#fixomic-voce)): it shows
+*Incluso in fixomic* where the maker would be. Esc, or the arrow at the top left, goes back to the
+chain without adding anything. If a plugin fails to load, *Impossibile
 caricare «name».* (cannot load) appears under the list.
 
 <picture>
@@ -421,6 +432,192 @@ again, it comes back as it was. If you no longer need it, remove it with the ×.
 The chain, the order, the bypasses and each plugin's settings are saved automatically and come back
 at the next launch.
 
+## fixomic Voce
+
+fixomic Voce is a plugin that fixomic already has inside: there is nothing to install, and it is
+not an AU or VST3 plugin. It puts in one place the five adjustments a voice on a call almost always
+needs: a **gate**, which turns the noise down between sentences; an **equaliser**, which shapes the
+tone of the voice; a **compressor**, which keeps the voice at an even volume; a **de-esser**, which
+softens harsh "s" sounds; and **peak protection**, which stops the voice from distorting when you
+raise it. You choose the kind of voice you want and, if you like, let it listen to yours, so it
+adjusts itself to your microphone.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/voice-editor-dark.png">
+  <img src="screenshots/voice-editor-light.png" width="360" alt="fixomic Voce's editor: the goal, «Impara la mia voce» and the five modules">
+</picture>
+
+### Adding it
+
+Click **+ Aggiungi plugin**: fixomic Voce is the first one in the list, with *Incluso in fixomic*
+(included in fixomic) where the maker would be. When you choose it, it goes **to the top of the
+chain**, ahead of your other plugins, so it cleans the voice before anything else touches it. You can
+move it like any other plugin; if you put it after others, repeat «Impara» (see
+[When to repeat it](#when-to-repeat-it)).
+
+Its row in the chain shows the chosen goal and its delay, for example *Chiara in chiamata · 3,0 ms*.
+If you have changed an adjustment, it says *Chiara in chiamata (modificato) · 3,0 ms*
+(*modificato* means modified). The delay is always 3 ms, with all the modules on or off: 2 ms is
+the gate looking a moment ahead, so it does not clip the start of words, and 1 ms is the peak
+protection.
+
+To open the editor, click the name, as with any plugin (see
+[Opening a plugin's window](#opening-a-plugins-window)). The window is always the same width. It
+grows when it needs to, for example when you open **Avanzate**, and when it would be taller than
+the screen it scrolls with the trackpad, with its scrollbar on the right.
+
+### The goals
+
+At the top of the editor, under **Obiettivo** (goal), you choose one of four starting points:
+
+- **Chiara in chiamata** (clear on a call). The default. A clear, present voice with little
+  background noise: the everyday choice for Discord, Zoom or Meet.
+- **Calda e piena** (warm and full). More body and less air, with a softer compressor. For a voice
+  that should sound full, for a podcast or a stream, for example.
+- **Stanza rumorosa** (noisy room). The gate closes more in the pauses, cuts more of the low end
+  and takes a little more of the muddiness out of the voice. For a fan, a street, a room that
+  echoes.
+- **Naturale** (natural). It does little: a light gate, a gentle compressor and no change to the
+  tone.
+
+If you move a control, *(modificato)* appears next to **Obiettivo** and **Ripristina** (restore)
+at its right: fixomic remembers your changes as an offset from the goal, and **Ripristina** takes
+them away. Clicking the goal that is already chosen does the same. If you choose another goal
+instead, your changes are lost, but what «Impara» measured stays: changing goal does not make you
+repeat «Impara».
+
+### The five modules
+
+Below, one block per module, in the order in which they work: the gate, the equaliser (**EQ**), the
+**Compressore**, the **De-esser** and **Protezione picchi** (peak protection). Each has a switch, the
+controls you need most and an indicator. Hold the pointer over a module's name for a line saying
+what it is for.
+
+| Module | Main controls | Indicator |
+|---|---|---|
+| Gate | **Soglia** (threshold: the level from which the voice passes), **Riduzione** (reduction: how far it turns the noise down in the pauses) | A dot, filled while the voice passes |
+| EQ | **Taglio bassi** (low cut) and its frequency, **Corpo** (body), **Fango** (mud), **Presenza** (presence), **Aria** (air) | None |
+| Compressor | **Soglia**, **Rapporto** (ratio), **Guadagno** (gain: how much it raises the voice after compressing it) | A bar: how far it turns the voice down |
+| De-esser | **Soglia**, **Frequenza**, **Riduzione massima** (maximum reduction) | A bar: how far it turns the "s" sounds down |
+| Peak protection | **Tetto** (ceiling: the level the voice does not go beyond) | A bar: when it steps in |
+
+Reductions read as positive numbers that grow to the right: a gate **Riduzione** of 15 dB means the
+noise goes down by 15 dB in the pauses. A module that is off does not touch the voice; its controls
+stay visible but fainter, and you can still adjust them.
+
+At the bottom of the editor is **Avanzate** (advanced), closed at first: open it and every other
+parameter appears, grouped by module (attack and release times, the compressor's knee, the width of
+the EQ bands and so on). For everyday use you do not need them.
+
+The voice always goes through the modules in this order: **gate → EQ → compressor → de-esser →
+peak protection**.
+
+### Impara la mia voce
+
+The goals start from average values. «Impara» (learn) adapts them to you: it listens to your room
+and your voice for about 13 seconds, and sets the gate's thresholds, the compressor's threshold and its
+gain accordingly. It also nudges the tone a little. You need it once per microphone.
+
+First, sit where you sit on a call, at the usual distance from the microphone, with your headphones on
+if you use them. fixomic does not need to be in use: if no app is using fixomic Mic, fixomic opens the
+microphone by itself for this, and the orange dot is on while it lasts.
+
+1. Open fixomic Voce's editor and click **Impara la mia voce** (learn my voice).
+2. *Resta in silenzio…* (stay quiet). For 3 seconds keep quiet and still: fixomic measures the
+   background noise.
+3. *Leggi ad alta voce, con la voce di sempre:* (read aloud, in your usual voice). A sentence
+   appears. Read it aloud, for 10 seconds, the way you speak on a call, neither softer nor louder. A
+   bar shows how long is left and a meter shows the level of your voice. The sentence is chosen
+   for its many "s" sounds and sharp consonants:
+   *«Sei sassi sul sentiero, sotto il sole di settembre: Paolo prende il treno per Pisa, Chiara
+   canta piano e tutti aspettano la sera.»*
+4. *Analizzo la tua voce…* (analysing your voice). A moment.
+5. The result appears: a few lines, in plain words, on background noise, the volume of your voice,
+   sibilance and tone. The last one says how far it adapted the goal, for example *Preset adattato:
+   gate da −45 a −48 dB, compressore da −24 a −36 dB, guadagno da +6 a +14 dB* (preset adapted:
+   gate from −45 to −48 dB, compressor from −24 to −36 dB, gain from +6 to +14 dB). **Fatto** (done)
+   keeps the new adjustments. **Annulla** (undo) puts everything back as it was before «Impara».
+
+«Impara» starts again from the goal: the adjustments you changed by hand are lost, and *(modificato)*
+goes away. If you want them back, **Annulla** in the result restores them, with everything else.
+
+While it is listening, **Annulla** takes the place of **Impara la mia voce** and stops it: nothing
+changes.
+
+What it adjusts and what it does not:
+
+- It adapts the gate's **thresholds** and the compressor's **threshold** and **gain**: the
+  adjustments that depend on how loud your voice is and how noisy the room is.
+- It adjusts the equaliser by half of the distance between your voice and an average voice, never more
+  than 3 dB.
+- It does **not** change the de-esser's threshold. The de-esser looks at how loud the "s" sounds
+  are compared with the rest of the voice, not at how loud the voice is, so the goal's threshold suits
+  everyone. The "s" sounds are measured only to tell you something in the result, for example
+  *Sibilanti forti: il de-esser interviene di più* (strong sibilants: the de-esser steps in more).
+
+The result also tells you when something is wrong, for example:
+
+- *La voce è poco sopra il rumore* (your voice is only just above the noise): the room is too noisy
+  next to the voice, and the gate stays light so as not to cut it. Move closer to the microphone or
+  raise its volume in **Impostazioni**.
+- *Il microfono satura: abbassane il volume nelle Impostazioni* (the microphone is overloading:
+  turn its volume down in the settings). The voice reaches the maximum and distorts (see
+  [My voice sounds distorted](#my-voice-sounds-distorted)).
+- *Voce bassa* (quiet voice) or *Voce molto forte* (very loud voice): it also says whether to move
+  closer or raise the volume, or lower it.
+
+If it does not succeed, you get the reason in place of the result, with **Riprova** (try again) and
+**Chiudi** (close):
+
+- *Non arriva audio a fixomic Voce: controlla il microfono e che fixomic e fixomic Voce non siano
+  in bypass.* (no audio reaches fixomic Voce: check the microphone and that neither fixomic nor
+  fixomic Voce is bypassed). It appears if nothing arrives within 5 seconds: the microphone is
+  unplugged, or fixomic or the plugin is bypassed. When fixomic knows why no audio arrives (a
+  problem with the microphone, or all of fixomic bypassed), the message says so in the words of the
+  panel's status line, for example *Non arriva audio a fixomic Voce. Questo microfono non supporta
+  48 kHz.* (this microphone does not support 48 kHz) or *Non arriva audio a fixomic Voce. Bypass —
+  audio non elaborato.* (bypass, audio not processed).
+- *Non ti ho sentito abbastanza: riprova più vicino al microfono.* (I did not hear you enough: try
+  again closer to the microphone). There was too little speech in the reading.
+- *Il microfono è cambiato durante «Impara»: riprova.* (the microphone changed during «Impara»: try
+  again). You chose another microphone while it was listening.
+
+Under the button, a line says whether there is already a measurement for the microphone in use, for
+example *Regolato sulla tua voce · Scarlett 2i2 USB · 7 dic* (adjusted to your voice), or *Non ancora
+regolato su questo microfono* (not yet adjusted to this microphone). The measurements are saved **per
+microphone**, recognised by the device and the channel you use, and come back by themselves when you
+choose that microphone again. If the microphone has a volume macOS can adjust and you change it after «Impara», fixomic allows for it.
+
+#### When to repeat it
+
+Repeat «Impara» when:
+
+- **you change microphone** (or channel), because each microphone has its own noise and its own tone;
+- **you add plugins before fixomic Voce**: «Impara» listens to the voice as it arrives at the
+  plugin, so after any plugins ahead of it;
+- you change room, or move the microphone.
+
+The reminder also appears when you hold the pointer over the button: *Ripetilo se cambi microfono o
+se metti altri plugin prima di fixomic Voce.* (repeat it if you change microphone or put other
+plugins before fixomic Voce).
+
+### In Discord and Zoom
+
+fixomic Voce already brings your voice to a steady volume, with its compressor. If the call app
+adjusts the volume by itself as well, the two chase each other and your voice rises and falls. In
+your call app, turn off automatic gain control:
+
+- **Discord**, **User Settings → Voice & Video**: automatic gain control.
+- **Zoom**, **Settings → Audio**: automatic adjustment of the microphone volume.
+
+The app's noise suppression (the *Krisp* option in Discord) is something else, and fixomic Voce does
+not replace it: the gate turns the noise down in the pauses, not the noise that stays under your
+voice while you speak. In a noisy room, with a fan or the street, it can help: try with and without,
+and keep what sounds better. If words come through cut off, turn it off.
+
+If you already have a compressor or Nectar after fixomic Voce, keep them: they will work on a voice
+that is already clean.
+
 ## Settings
 
 Click **Impostazioni…** at the bottom of the panel. The arrow at the top left, or Esc, goes back to
@@ -436,6 +633,19 @@ the panel.
   collegato* (not connected). If the microphone has several inputs, for example an audio interface,
   **Canale** (channel) appears below: choose the one the microphone is plugged into (*Canale 1*,
   *Canale 2*…). fixomic uses a single channel.
+
+  While the chosen microphone is connected, **Volume** and **Livello** (level) follow:
+  - **Volume** is the microphone's input volume in macOS, with its value in dB at the right. It is the
+    same as in *System Settings → Sound → Input* and in *Audio MIDI Setup*: it applies to the other
+    apps too. macOS lets you change it there only for the default input; here you change it even
+    when the microphone is not the default. If macOS cannot set the microphone's volume, there is no
+    slider and *macOS non può regolare il volume di questo microfono.* (macOS cannot set this
+    microphone's volume) appears.
+  - **Livello** is the microphone's level, like **Ingresso** in the panel, so you can set the volume
+    while watching it. It moves only while an app uses fixomic Mic. If the microphone clips, *Il
+    segnale satura: abbassa il volume finché, quando parli, il livello non arriva più al rosso.* (the
+    signal clips: lower the volume until the level no longer reaches the red when you speak)
+    appears in red below it.
 - **Frequenza di campionamento** (sample rate). Always *48 kHz*. If the chosen microphone does not
   support it, *Questo microfono non supporta 48 kHz* appears here.
 - **Buffer.** How many samples fixomic processes at a time: *64 · 1,3 ms*, *128 · 2,7 ms* (the
@@ -492,7 +702,8 @@ flowchart LR
    too.
 3. **The plugin chain.** The clean voice goes through the plugins, in the chain's order. Echo
    cancellation comes before the plugins because gates, compressors and saturators change the sound
-   in a non-linear way, and after them the echo could no longer be recognised.
+   in a non-linear way, and after them the echo could no longer be recognised. If you add
+   [fixomic Voce](#fixomic-voce), it is placed first.
 4. **The driver.** fixomic writes the result to fixomic Bridge, the driver's hidden output, and the
    driver makes it come out of fixomic Mic.
 5. **The apps.** Discord, Zoom and the others read fixomic Mic like any microphone.
@@ -573,6 +784,25 @@ The chain and the settings are kept.
   Mic: leave fixomic out of those utilities.
 - Check that the call app has not muted you, and that fixomic is open: without fixomic, fixomic Mic
   gives silence.
+
+### My voice sounds distorted
+
+If the others hear you "broken" or crackling, the microphone usually clips: its macOS volume is too
+high and the signal reaches the maximum before any plugin. fixomic notices it by itself while you use
+it: the menu-bar icon gets the exclamation mark and the panel shows *Il microfono satura: chi ti
+ascolta sente la voce distorta.* Its **Regola il volume** button opens the settings:
+
+1. Keep the call app open, so fixomic is *Attivo* and **Livello** moves.
+2. Speak as in a call and lower **Volume** until the level no longer reaches the red. A good point:
+   your normal voice reaches between the −20 and −10 marks, the loudest stays below the red.
+
+The microphone of headphones on the MacBook's jack, for example, goes up to +12 dB: 0 dB is often
+enough. If macOS cannot set the microphone's volume, lower it on the microphone itself or in its app.
+If only **Uscita** clips, a plugin is the cause: lower its gain.
+
+You cannot choose the microphone in *System Settings → Sound → Input*, because the choice jumps back
+to another one at once? Usually another app enforces its own preferred input, for example a utility
+that manages audio devices. With fixomic you do not need to: set the volume in its settings.
 
 ### fixomic Mic does not show up in the apps
 

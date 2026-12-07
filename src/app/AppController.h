@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/ClipWatch.h"
 #include "core/Config.h"
 #include "core/ConfigStore.h"
 #include "core/LatencyBudget.h"
@@ -23,6 +24,13 @@
 
 namespace fixomic {
 
+namespace voice {
+class VoiceProcessor;
+}
+namespace ui {
+struct EngineSnapshot;
+}
+
 // The running app: owns the config, the plugin catalog and chain, the DSP graph and the on-demand
 // engine, and wires the platform events (demand on fixomic Mic, device list, default output,
 // wake, device lost, Core Audio restarted) into the engine.
@@ -43,7 +51,11 @@ namespace fixomic {
 // it with interruptedRestoreWarning() as its startup warning. Then the engine is configured, demand
 // monitoring started, an incremental plugin scan started in the background. A 200 ms timer drives
 // EngineController::tick(), PluginChain::collectGarbage() and the debounced config save, and
-// notifies when the AEC starts or stops processing (it changes latency()).
+// notifies when the AEC starts or stops processing (it changes latency()). The same timer tells
+// every fixomic Voce which microphone is configured (and its input volume), and asks the engine to
+// keep the microphone open while one of them learns ("Impara"), as if something read fixomic Mic;
+// a Voce that learns is also told why no audio can reach it (ui::voiceNoAudioReason of the engine's
+// state, "" when nothing in the engine stops it), which its Learn says if it gives up waiting.
 //
 // Config: config() is the single source of truth, also for the engine backend. It is saved 1 s
 // after the last change (settings, chain structure, bypass, plugin state, an editor closed; at most
@@ -96,6 +108,9 @@ public:
     // tap (ui::warningPane); nullopt for a tap that could not be created (opening a pane cannot fix
     // it, and the prompt may not have been shown) and without a warning.
     std::optional<mac::PrivacyPane> lastWarningPane() const;
+    // The engine as the status line presents it (ui::presentStatus): state, pending prompt, last
+    // error, global bypass, whether a microphone is chosen.
+    ui::EngineSnapshot engineSnapshot() const;
 
     // ---- config ------------------------------------------------------------------------------
     const Config& config() const;
@@ -110,6 +125,7 @@ public:
     // ---- plugin chain ------------------------------------------------------------------------
     // Instantiates and appends a plugin. Returns "" on success, else pluginLoadFailedText() of its
     // name, for the UI; why it failed (the plugin format's message) is written to juce::Logger.
+    // fixomic Voce goes first in the chain, any other plugin last.
     juce::String addPlugin(const juce::PluginDescription&);
     // "Impossibile caricare «Nectar 4 Gate»." ("… il plugin." without a name).
     static juce::String pluginLoadFailedText(const juce::String& pluginName);
@@ -126,6 +142,7 @@ public:
     // The live instance (nullptr for missing slots / out of range). Do not keep the pointer: the
     // plugin may be destroyed after the next chain edit.
     juce::AudioPluginInstance* plugin(int index) const;
+    // The chain's slots; fixomic Voce's carry its preset in `summary` ("Chiara in chiamata").
     std::vector<PluginChain::SlotInfo> slots() const;
     std::vector<juce::String> startupWarnings() const;   // chain slots that could not be restored
 
@@ -142,6 +159,19 @@ public:
     // Of the open IO; when closed, an estimate from the config (no device frames).
     LatencyBreakdown latency() const;
     std::vector<mac::AudioDeviceInfo> inputDevices() const;
+    // The microphone clips (ClipWatch over the input meter, read by the timer while Running): the
+    // menu-bar icon and the panel say so. A change notifies, and is logged.
+    bool inputClipping() const;
+
+    // ---- microphone volume ---------------------------------------------------------------------
+    // The configured microphone's input volume, for the channel fixomic captures (mac::inputVolumeElement):
+    // the one macOS and every app share. nullopt when no microphone is configured, it is not connected,
+    // or macOS cannot set that volume. Two HAL reads, cheap enough for the panel's meter timer, which is
+    // how a change made elsewhere (Audio MIDI Setup) reaches the settings: no notification for it.
+    std::optional<mac::InputVolume> inputVolume() const;
+    // Sets it (0..1). False when it cannot. The clipping state starts over (the level is changing): a
+    // notification follows only when that turned it off.
+    bool setInputVolume(float scalar);
     // One line about the open IO (aggregate id, IOProc callbacks, tap) and the Core Audio restarts
     // handled so far; for logs and the --status developer command.
     juce::String ioDiagnostics() const;
@@ -197,6 +227,15 @@ private:
     void handleServiceRestart();
     void rememberInputName();   // stores the configured microphone's name when it is not stored yet
     void restoreChain();        // the chain from config_, guarded by the restore marker
+    void findInputVolume();     // volumeTarget_ for the configured microphone and channel
+    // Tells every fixomic Voce in the chain (bypassed ones too) the configured microphone and its input
+    // volume. Cheap when nothing changed: VoiceProcessor::setMicrophone is idempotent. The second form
+    // takes the list voice::voiceProcessors() returned (the timer's one pass over the chain).
+    void updateVoiceMicrophones();
+    void updateVoiceMicrophones(const std::vector<voice::VoiceProcessor*>& voices);
+    // The engine's demand: something reads fixomic Mic, or a fixomic Voce is learning (it needs the
+    // microphone open before anything else does).
+    void updateDemand();
 
     ConfigStore store_;
     bool onboardingFlagStored_ = false;   // declared before config_: set while config_ loads
@@ -209,6 +248,8 @@ private:
     ProcessingGraph graph_;
     mac::MacEngineBackend backend_;
     EngineController engine_;
+    bool appDemand_ = false;     // declared before demand_, whose callback stores it
+    bool learnDemand_ = false;   // some fixomic Voce is learning
     mac::DemandMonitor demand_;
     mac::WakeObserver wake_;
     mac::PropertyWatcher devicesWatcher_;
@@ -216,6 +257,14 @@ private:
     mac::PropertyWatcher serviceWatcher_;   // kAudioHardwarePropertyServiceRestarted
     int serviceRestarts_ = 0;               // handled so far
     bool aecActive_ = false;                // as last notified (see timerCallback)
+    ClipWatch clipWatch_;
+    // Where the configured microphone's volume is (device, element), while it is connected and has one;
+    // found again when the devices or the config change.
+    struct VolumeTarget {
+        AudioObjectID device;
+        AudioObjectPropertyElement element;
+    };
+    std::optional<VolumeTarget> volumeTarget_;
 
     std::vector<juce::String> startupWarnings_;
     juce::String lastSaveError_;

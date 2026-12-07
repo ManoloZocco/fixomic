@@ -43,7 +43,8 @@
 //   --tray-menu                 opens the icon's right-click menu and logs whether it is still
 //                               open 1 s later
 //   --snapshot <dir>            renders into <dir>, at 2x, light and dark: the panel with the current
-//                               state (panel-*.png), the four icons (tray-*.png), and the panel with
+//                               state (panel-*.png), the icons (tray-*.png: the four states and the
+//                               active one while the microphone clips), and the panel with
 //                               demo chain data, never the user's: a chain of four plugins, one
 //                               bypassed and one missing (chain-*.png), no plugins (chain-empty-*.png),
 //                               the plugin picker with a search typed (picker-*.png); their latency row
@@ -135,10 +136,10 @@ void printPlatformStatus(AppController& app) {
 
 // Demo data for the chain section's snapshots: four plugins, one bypassed, one missing.
 std::vector<fixomic::PluginChain::SlotInfo> demoChain() {
-    return {{"Nectar 4 Gate", false, false, 48},
-            {"AUNBandEQ", true, false, 0},
-            {"De-esser", false, true, 0},
-            {"AUPeakLimiter", false, false, 0}};
+    return {{"Nectar 4 Gate", false, false, 48, {}},
+            {"AUNBandEQ", true, false, 0, {}},
+            {"De-esser", false, true, 0, {}},
+            {"AUPeakLimiter", false, false, 0, {}}};
 }
 
 // Demo catalog for the picker's snapshot: the effects macOS ships, and one third-party plugin.
@@ -178,6 +179,7 @@ ui::SettingsPanel::Data demoSettings() {
     data.driver = {true, "0.1.0", "0.2.0", true, false};
     data.microphone = fixomic::mac::Permission::Granted;
     data.systemAudio = fixomic::mac::Permission::NotDetermined;
+    data.volume = fixomic::mac::InputVolume{0.62f, -1.5f};
     return data;
 }
 

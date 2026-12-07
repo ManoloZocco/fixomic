@@ -16,7 +16,10 @@ namespace fixomic::ui {
 // A header with back (‹) and "Impostazioni", then, in this order:
 //   Microfono: the input devices (the configured one checked; "<nome> — non collegato" while it is
 //     not connected, never replaced by another one), and "Canale" for a device with more than one
-//     input channel;
+//     input channel; while the configured one is connected, "Volume" (a slider over its macOS input
+//     volume, its decibels at the right; none when macOS cannot set it) and "Livello" (the input
+//     meter, live while the panel is), with one caption under them: the clipping in red, or why the
+//     level is empty, or that the volume is the one every app shares;
 //   Frequenza di campionamento: "48 kHz", information only (the driver runs at 48 kHz), with the
 //     UnsupportedSampleRate text in red when the chosen microphone does not offer it;
 //   Buffer: 64 / 128 / 256 samples, each with its duration;
@@ -46,6 +49,9 @@ public:
         bool microphoneRequestPending = false;   // the microphone prompt is up
         mac::Permission systemAudio = mac::Permission::NotDetermined;
         std::optional<mac::WarningKind> warning;
+        // The configured microphone's input volume; nullopt when it is not connected or macOS cannot
+        // set its volume.
+        std::optional<mac::InputVolume> volume;
         bool operator==(const Data&) const = default;
     };
 
@@ -64,8 +70,16 @@ public:
     void driverOperationFinished(bool ok, const juce::String& error);
     bool driverOperationStarted() const;   // started from this view and not finished yet
 
+    // The input meter beside the volume (MainPanel's meter timer): `kind` its ink, `live` the IO
+    // runs, `clipping` AppController::inputClipping().
+    void setInputLevel(float peakDb, StatusKind kind, bool live, bool clipping);
+    // The volume as the HAL reports it now (MainPanel's meter timer: it may have been changed in another
+    // app); the same as data().volume, without re-reading the rest. Ignored while the slider is held.
+    void setVolume(const std::optional<mac::InputVolume>&);
+
     std::function<void(const DeviceChoice&)> onChooseDevice;
     std::function<void(int channel)> onChooseChannel;
+    std::function<void(float scalar)> onSetVolume;   // the slider moved (0..1), at once
     std::function<void(int bufferSize)> onChooseBuffer;
     std::function<juce::String(bool enabled)> onSetLaunchAtLogin;   // "" on success, else why not
     std::function<void()> onInstallDriver;     // install, or update
@@ -80,6 +94,9 @@ public:
     juce::String driverMessage() const;        // progress, result or error ("" for none)
     juce::String loginError() const;
     juce::String sampleRateText() const;       // the warning under "48 kHz", "" for none
+    juce::String volumeText() const;           // "+12 dB" at the slider's right, "" without it
+    juce::String levelNote() const;            // the caption under the level, "" without it
+    bool levelNoteIsProblem() const;           // ... in red: the microphone clips
 
     void resized() override;
     void paint(juce::Graphics&) override;
@@ -91,6 +108,8 @@ private:
     struct Layout;
     Layout layOut(int width) const;
     void update();          // the children from data_ and the view's own state
+    void updateLevelNote(); // the caption under the level, from data_ and the level's state
+    bool showsVolumeRows() const;   // the configured microphone is connected
     void fitHeight();
     void startInstall();
     void startUninstall();
@@ -113,6 +132,14 @@ private:
     TextBlock noDevices_{TextStyle::Caption, TextBlock::Ink::Secondary};
     TextBlock channelLabel_{TextStyle::Body, TextBlock::Ink::Primary};
     SegmentedControl channels_{"Canale"};
+    TextBlock volumeLabel_{TextStyle::Body, TextBlock::Ink::Primary};
+    juce::Slider volume_;
+    TextBlock volumeValue_{TextStyle::Body, TextBlock::Ink::Secondary, juce::Justification::topRight};
+    TextBlock levelLabel_{TextStyle::Body, TextBlock::Ink::Primary};
+    LevelMeter level_;
+    TextBlock levelNote_{TextStyle::Caption, TextBlock::Ink::Secondary};
+    bool levelLive_ = false;
+    bool clipping_ = false;
 
     TextBlock rateLabel_{TextStyle::Body, TextBlock::Ink::Primary};
     TextBlock rateValue_{TextStyle::Body, TextBlock::Ink::Secondary, juce::Justification::topRight};

@@ -19,6 +19,9 @@ constexpr int kButtonGap = 8;
 constexpr int kRowHeight = 20;                  // a label and its value
 constexpr int kRateWidth = 70;                  // "48 kHz"
 constexpr int kPermissionWidth = 150;           // "Non ancora chiesto", the longest
+constexpr int kLevelLabelWidth = 72;            // "Volume", "Livello": as the panel's level labels
+constexpr int kVolumeValueWidth = 52;           // "+12 dB"
+constexpr int kSliderHeight = 24;
 
 int pushButtonWidth(const juce::TextButton& button) { return Theme::pushButtonWidth(button.getButtonText()); }
 int flatButtonWidth(const juce::TextButton& button) { return Theme::flatButtonWidth(button); }
@@ -34,6 +37,7 @@ void setUp(juce::Button& button, const juce::String& text, const juce::String& a
 struct SettingsPanel::Layout {
     juce::Rectangle<int> back, title;
     juce::Rectangle<int> micTitle, devices, noDevices, channelLabel, channels;
+    juce::Rectangle<int> volumeLabel, volume, volumeValue, levelLabel, level, levelNote;
     juce::Rectangle<int> rateLabel, rateValue, rateWarning, bufferLabel, buffers;
     juce::Rectangle<int> loginLabel, loginSwitch, loginError;
     juce::Rectangle<int> driverTitle, driverStatus, install, uninstall, confirmText, confirmUninstall, cancelUninstall,
@@ -66,6 +70,22 @@ SettingsPanel::SettingsPanel() {
     channels_.onChoose = [this](int channel) {
         if (channel != data_.channel && onChooseChannel) onChooseChannel(channel);
     };
+    volumeLabel_.setText("Volume");
+    volume_.setSliderStyle(juce::Slider::LinearHorizontal);
+    volume_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    volume_.setRange(0.0, 1.0, 0.0);
+    volume_.setTitle("Volume del microfono");
+    volume_.setScrollWheelEnabled(false);   // the panel scrolls with the trackpad: never the volume by mistake
+    // VoiceOver reads the slider's position as macOS's own volume sliders do.
+    volume_.textFromValueFunction = [](double value) {
+        return juce::String(juce::roundToInt(juce::jlimit(0.0, 1.0, value) * 100.0)) + "%";
+    };
+    volume_.setMouseClickGrabsKeyboardFocus(false);
+    volume_.onValueChange = [this] {
+        if (onSetVolume) onSetVolume(static_cast<float>(volume_.getValue()));
+    };
+    levelLabel_.setText("Livello");
+    level_.setTitle("Livello ingresso");
 
     rateLabel_.setText("Frequenza di campionamento");
     rateValue_.setText("48 kHz");
@@ -128,7 +148,8 @@ SettingsPanel::SettingsPanel() {
              &audioPermissionLabel_, &audioPermission_, &review_})
         addAndMakeVisible(c);
     for (juce::Component* c : std::initializer_list<juce::Component*>{
-             &devices_, &noDevices_, &channelLabel_, &channels_, &rateWarning_, &loginErrorText_, &install_, &uninstall_,
+             &devices_, &noDevices_, &channelLabel_, &channels_, &volumeLabel_, &volume_, &volumeValue_, &levelLabel_,
+             &level_, &levelNote_, &rateWarning_, &loginErrorText_, &install_, &uninstall_,
              &confirmText_, &confirmUninstall_, &cancelUninstall_, &driverMessage_, &micAsk_, &micSettings_, &audioNote_,
              &audioSettings_})
         addChildComponent(c);
@@ -172,6 +193,18 @@ void SettingsPanel::update() {
     channels_.setOptions(channels, juce::jlimit(0, std::max(0, channels.size() - 1), data_.channel));
     channels_.setVisible(!channels.isEmpty());
     channelLabel_.setVisible(!channels.isEmpty());
+    const bool rows = showsVolumeRows();
+    const bool adjustable = rows && data_.volume.has_value();
+    for (juce::Component* c : std::initializer_list<juce::Component*>{&volumeLabel_, &volume_, &volumeValue_})
+        c->setVisible(adjustable);
+    if (adjustable) {
+        // Not under the user's finger: while dragging, the slider is the truth.
+        if (!volume_.isMouseButtonDown()) volume_.setValue(data_.volume->scalar, juce::dontSendNotification);
+        volumeValue_.setText(formatVolume(data_.volume->scalar, data_.volume->decibels));
+    }
+    levelLabel_.setVisible(rows);
+    level_.setVisible(rows);
+    updateLevelNote();
 
     // Frequenza, buffer.
     rateWarning_.setText(sampleRateWarning(data_.devices));
@@ -242,6 +275,52 @@ void SettingsPanel::update() {
     repaint();
 }
 
+bool SettingsPanel::showsVolumeRows() const {
+    const auto selected = selectedDevice(data_.devices);
+    return selected && selected->connected;
+}
+
+void SettingsPanel::updateLevelNote() {
+    juce::String note;
+    auto ink = TextBlock::Ink::Secondary;
+    if (showsVolumeRows()) {
+        const bool adjustable = data_.volume.has_value();
+        if (levelLive_ && clipping_) {
+            note = adjustable ? utf8("Il segnale satura: abbassa il volume finché, quando parli, il livello non arriva "
+                                     "più al rosso.")
+                              : juce::String("Il segnale satura: abbassa il volume dal microfono o dalla sua app.");
+            ink = TextBlock::Ink::Problem;
+        } else if (!adjustable) {
+            note = utf8("macOS non può regolare il volume di questo microfono.");
+        } else if (!levelLive_) {
+            note = utf8("Il livello si vede mentre un’app usa fixomic Mic.");
+        } else {
+            note = utf8("È il volume del microfono in macOS: vale anche per le altre app.");
+        }
+    }
+    levelNote_.setText(note);
+    levelNote_.setInk(ink);
+    levelNote_.setVisible(note.isNotEmpty());
+}
+
+void SettingsPanel::setVolume(const std::optional<mac::InputVolume>& volume) {
+    if (volume == data_.volume || volume_.isMouseButtonDown()) return;
+    data_.volume = volume;
+    update();
+}
+
+void SettingsPanel::setInputLevel(float peakDb, StatusKind kind, bool live, bool clipping) {
+    level_.setInk(kind, live);
+    level_.setLevel(peakDb);
+    if (live == levelLive_ && clipping == clipping_) return;
+    levelLive_ = live;
+    clipping_ = clipping;
+    updateLevelNote();
+    fitHeight();
+    resized();
+    repaint();
+}
+
 // ---- actions ----------------------------------------------------------------------------------
 
 void SettingsPanel::startInstall() {
@@ -286,6 +365,9 @@ bool SettingsPanel::confirmingUninstall() const { return confirming_; }
 juce::String SettingsPanel::driverMessage() const { return driverMessage_.isVisible() ? driverMessage_.text() : juce::String(); }
 juce::String SettingsPanel::loginError() const { return loginError_; }
 juce::String SettingsPanel::sampleRateText() const { return rateWarning_.isVisible() ? rateWarning_.text() : juce::String(); }
+juce::String SettingsPanel::volumeText() const { return volumeValue_.isVisible() ? volumeValue_.text() : juce::String(); }
+juce::String SettingsPanel::levelNote() const { return levelNote_.isVisible() ? levelNote_.text() : juce::String(); }
+bool SettingsPanel::levelNoteIsProblem() const { return levelNote_.isVisible() && clipping_ && levelLive_; }
 
 bool SettingsPanel::keyPressed(const juce::KeyPress& key) {
     if (key == juce::KeyPress::escapeKey) {
@@ -344,6 +426,23 @@ SettingsPanel::Layout SettingsPanel::layOut(int width) const {
         y += 18 + 6;
         l.channels = {x, y, content, channels_.heightForWidth(content)};
         y += l.channels.getHeight();
+    }
+    if (level_.isVisible()) {
+        // The slider's track and the meter's bar start at the same x: the knob reaches past the
+        // track's ends by its radius.
+        y += 10;
+        const int barX = x + kLevelLabelWidth;
+        if (volume_.isVisible()) {
+            l.volumeLabel = {x, y + 3, kLevelLabelWidth, kRowHeight};
+            l.volumeValue = {x + content - kVolumeValueWidth, y + 3, kVolumeValueWidth, kRowHeight};
+            const int trackWidth = content - kLevelLabelWidth - kVolumeValueWidth - 8;
+            l.volume = {barX - Theme::kSliderThumbRadius, y, trackWidth + 2 * Theme::kSliderThumbRadius, kSliderHeight};
+            y += kSliderHeight + 4;
+        }
+        l.levelLabel = {x, y + 2, kLevelLabelWidth, kRowHeight};
+        l.level = {barX, y, content - kLevelLabelWidth, kRowHeight};
+        y += kRowHeight;
+        if (levelNote_.isVisible()) text(l.levelNote, levelNote_, 4);
     }
     separator();
 
@@ -431,6 +530,12 @@ void SettingsPanel::resized() {
         {&noDevices_, l.noDevices},
         {&channelLabel_, l.channelLabel},
         {&channels_, l.channels},
+        {&volumeLabel_, l.volumeLabel},
+        {&volume_, l.volume},
+        {&volumeValue_, l.volumeValue},
+        {&levelLabel_, l.levelLabel},
+        {&level_, l.level},
+        {&levelNote_, l.levelNote},
         {&rateLabel_, l.rateLabel},
         {&rateValue_, l.rateValue},
         {&rateWarning_, l.rateWarning},

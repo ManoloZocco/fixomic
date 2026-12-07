@@ -29,7 +29,7 @@ void dim(juce::Component& component, bool dimmed) { component.setAlpha(dimmed ? 
 
 struct MainPanel::Layout {
     juce::Rectangle<int> statusText, bypassLabel, bypassSwitch, route;
-    juce::Rectangle<int> setupRow;
+    juce::Rectangle<int> setupRow, clipRow;
     std::vector<juce::Rectangle<int>> notices;
     juce::Rectangle<int> inputLabel, inputMeter, outputLabel, outputMeter, meterScale;
     juce::Rectangle<int> aecLabel, aecSwitch, erleLabel, erleValue;
@@ -156,6 +156,7 @@ void MainPanel::refresh(const StatusPresentation& status) {
     const auto notices = collectNotices(app_.lastWarning(), app_.lastWarningPane(), app_.startupWarnings());
     if (notices != notices_) rebuildNotices(notices);
     setupReminder_ = !config.onboardingDone;
+    updateClippingRow();
     refreshPage();
     updateVisibility();
 
@@ -176,12 +177,34 @@ void MainPanel::rebuildNotices(const std::vector<Notice>& notices) {
     }
 }
 
+void MainPanel::updateClippingRow() {
+    std::optional<bool> wanted;
+    if (app_.inputClipping()) wanted = app_.inputVolume().has_value();
+    if (wanted == clipRowAdjustable_) return;
+    if (!wanted && isLive() && page_ == Page::Main) return;   // latched while it is being read
+    clipRowAdjustable_ = wanted;
+    clipRow_.reset();
+    if (!wanted) return;
+    if (*wanted)
+        clipRow_ = std::make_unique<NoticeRow>(clippingNoticeText(true), "Regola il volume", [this] { showSettings(); });
+    else
+        clipRow_ = std::make_unique<NoticeRow>(Notice{clippingNoticeText(false), std::nullopt},
+                                               [](mac::PrivacyPane) {});
+    addChildComponent(*clipRow_);
+    clipRow_->setVisible(page_ == Page::Main);
+}
+
 void MainPanel::setLive(bool live) {
     if (live) {
         updateMeters();
         startTimerHz(kMeterHz);
     } else {
         stopTimer();
+        if (clipRow_ != nullptr && !app_.inputClipping()) {   // the latch ends with the panel
+            updateClippingRow();
+            heightMayHaveChanged();
+            resized();
+        }
     }
 }
 
@@ -192,6 +215,11 @@ void MainPanel::timerCallback() { updateMeters(); }
 void MainPanel::updateMeters() {
     inputMeter_.setLevel(app_.inputPeakDb());
     outputMeter_.setLevel(app_.outputPeakDb());
+    if (page_ == Page::Settings) {
+        settings_.setVolume(app_.inputVolume());   // also a change made in another app
+        settings_.setInputLevel(app_.inputPeakDb(), status_.kind, app_.engineState() == EngineState::Running,
+                                app_.inputClipping());
+    }
     const bool measuring = app_.engineState() == EngineState::Running && app_.config().aecEnabled
                            && !app_.config().globalBypass;
     erleValue_.setText(measuring ? formatErle(app_.erleDb()) : formatErle(std::numeric_limits<float>::quiet_NaN()));
@@ -280,6 +308,7 @@ void MainPanel::updateVisibility() {
         c->setVisible(main);
     for (auto& row : noticeRows_) row->setVisible(main);
     setupRow_->setVisible(main && setupReminder_);
+    if (clipRow_ != nullptr) clipRow_->setVisible(main);
     chainTitle_.setVisible(main && !pickerOpen_);
     chainList_.setVisible(main && !pickerOpen_);
     picker_.setVisible(main && pickerOpen_);
@@ -324,6 +353,8 @@ void MainPanel::setPage(Page page) {
     releaseFocus(*this);
     page_ = page;
     refreshPage();
+    updateClippingRow();   // a latched row goes once the main page is left
+    if (page_ == Page::Settings) updateMeters();   // the level and its caption from the first frame
     updateVisibility();
     heightMayHaveChanged();
     resized();
@@ -418,6 +449,11 @@ MainPanel::Layout MainPanel::layOut(int width) const {
         l.setupRow = {x, y, contentWidth, setupRow_->heightForWidth(contentWidth)};
         y += l.setupRow.getHeight();
     }
+    if (clipRow_ != nullptr) {
+        y += 10;
+        l.clipRow = {x, y, contentWidth, clipRow_->heightForWidth(contentWidth)};
+        y += l.clipRow.getHeight();
+    }
     for (const auto& notice : noticeRows_) {
         y += 10;
         const int h = notice->heightForWidth(contentWidth);
@@ -490,6 +526,7 @@ void MainPanel::resized() {
     bypassSwitch_.setBounds(l.bypassSwitch);
     route_.setBounds(l.route);
     setupRow_->setBounds(l.setupRow);
+    if (clipRow_ != nullptr) clipRow_->setBounds(l.clipRow);
     for (size_t i = 0; i < noticeRows_.size() && i < l.notices.size(); ++i) noticeRows_[i]->setBounds(l.notices[i]);
     inputLabel_.setBounds(l.inputLabel.withTrimmedTop(2));
     inputMeter_.setBounds(l.inputMeter);

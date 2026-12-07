@@ -154,7 +154,7 @@ std::vector<PluginChain::SlotInfo> PluginChain::slots() const {
     std::vector<SlotInfo> out;
     for (const auto& slot : snapshot().slots) {
         const bool missing = slot->plugin == nullptr;
-        out.push_back({slot->name, slot->bypassed.load(), missing, missing ? 0 : slot->plugin->getLatencySamples()});
+        out.push_back({slot->name, slot->bypassed.load(), missing, missing ? 0 : slot->plugin->getLatencySamples(), {}});
     }
     return out;
 }

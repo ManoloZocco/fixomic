@@ -22,6 +22,7 @@ SettingsPanel::Data settingsData(const AppController& app) {
     data.microphoneRequestPending = app.microphoneRequestPending();
     data.systemAudio = app.systemAudioPermission();
     data.warning = app.lastWarningKind();
+    data.volume = app.inputVolume();
     return data;
 }
 
@@ -62,6 +63,8 @@ void connectPages(MainPanel& panel, AppController& app) {
     settings.onChooseChannel = [&app](int channel) {
         app.updateConfig([channel](Config& c) { c.inputChannel = channel; });
     };
+    // Set at once, while the slider moves; the panel's meter timer reads the value back.
+    settings.onSetVolume = [&app](float scalar) { app.setInputVolume(scalar); };
     // Applied at once: the engine reopens the IO, and the AEC and the plugins are prepared for the
     // new size while it is closed (MacEngineBackend::openIO).
     settings.onChooseBuffer = [&app](int size) { app.updateConfig([size](Config& c) { c.bufferSize = size; }); };
