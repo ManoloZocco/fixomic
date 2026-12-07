@@ -89,8 +89,9 @@ struct Measures {
 
 // The settings for a preset, adapted to the measures if there are any. With no measures, or with
 // any non-finite field in them, this is the preset base. When both `measures->inputVolumeDb` and
-// `currentVolumeDb` are known, the learned levels (noise, speech, peak) move by their difference;
-// the sibilance, being a ratio, does not. Every value of the result lies inside its ParamSpec range.
+// `currentVolumeDb` are known, the learned noise and speech levels move by their difference (the
+// peak is not used by the mapping); the sibilance, being a ratio, does not. Every value of the
+// result lies inside its ParamSpec range.
 VoiceSettings computeSettings(PresetId id, const Measures* measures, std::optional<float> currentVolumeDb);
 
 // ---- User adjustments --------------------------------------------------------------------------

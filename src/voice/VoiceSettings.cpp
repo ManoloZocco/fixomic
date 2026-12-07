@@ -189,6 +189,7 @@ constexpr float kWideSpreadDb = 18.0f;     // voice - noise from which the prese
 constexpr float kShallowSpreadDb = 15.0f;  // voice - noise below which the gate must stay shallow
 constexpr float kShallowRangeDb = -6.0f;
 constexpr float kMinCloseGapDb = 3.0f;     // close threshold at least this far above the noise
+constexpr float kMinHysteresisDb = 2.0f;   // lower end of the gate_hysteresis_db range
 constexpr float kMinSibilantFraction = 0.01f;
 constexpr float kToneCorrectionGain = 0.5f; // half of the difference from the reference spectrum
 
@@ -274,10 +275,17 @@ VoiceSettings computeSettings(PresetId id, const Measures* measures, std::option
     // to the noise or 10 dB to the voice; with too little room it opens halfway and stays shallow.
     float open;
     if (spread >= kWideSpreadDb) {
-        open = std::clamp(noise + shape.gateFraction * spread, noise + kMinGateGapDb, speech - kMinVoiceGapDb);
+        // Not std::clamp: at a spread of about 18 dB rounding can put the lower bound a hair above the
+        // upper one, which std::clamp forbids. Here the lower bound wins.
+        const float lo = noise + kMinGateGapDb;
+        const float hi = speech - kMinVoiceGapDb;
+        open = std::max(lo, std::min(noise + shape.gateFraction * spread, hi));
     } else {
         open = noise + 0.5f * spread;
     }
+    // The close threshold must stay 3 dB above the noise while the hysteresis keeps its 2 dB minimum
+    // (ParamSpec range), so the open threshold needs at least 5 dB of room above the noise.
+    open = std::max(open, noise + kMinCloseGapDb + kMinHysteresisDb);
     const float close = std::max(open - out.gate.hysteresisDb, noise + kMinCloseGapDb);
     out.gate.openDb = open;
     out.gate.hysteresisDb = open - close; // the gate keeps only the hysteresis, not a second threshold

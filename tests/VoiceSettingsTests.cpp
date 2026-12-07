@@ -405,6 +405,31 @@ TEST_CASE("Learned levels set gate and compressor", "[voice]") {
         CHECK(t.gate.openDb - t.gate.hysteresisDb == Approx(-57.0f));
         CHECK(t.gate.hysteresisDb == Approx(5.0f));
     }
+    SECTION("with almost no room the 2 dB minimum hysteresis cannot pull the close threshold under N + 3") {
+        Measures flat = baseMeasures();
+        flat.noiseDb = -60.0f;
+        flat.speechDb = -55.0f; // S - N = 5: halfway would be N + 2.5, with 2 dB of hysteresis under N + 3
+        for (PresetId id : kAllPresets) {
+            const auto s = computeSettings(id, &flat, std::nullopt);
+            INFO(presetKey(id).toStdString());
+            CHECK(s.gate.openDb >= -60.0f + 5.0f - 1e-4f);
+            CHECK(s.gate.hysteresisDb >= 2.0f);
+            CHECK(s.gate.openDb - s.gate.hysteresisDb >= -60.0f + 3.0f - 1e-4f);
+        }
+    }
+    SECTION("a spread of exactly 18 dB leaves the window of the open threshold a single point") {
+        for (float noise : {-60.1f, -47.3f, -33.7f, -21.9f, -75.3f}) {
+            Measures edge = baseMeasures();
+            edge.noiseDb = noise;
+            edge.speechDb = noise + 18.0f;
+            for (PresetId id : kAllPresets) {
+                const auto s = computeSettings(id, &edge, std::nullopt);
+                INFO(presetKey(id).toStdString() << " N=" << noise);
+                CHECK(std::isfinite(s.gate.openDb));
+                CHECK(s.gate.openDb == Approx(noise + 8.0f).margin(1e-3));
+            }
+        }
+    }
     SECTION("the makeup is limited to -6..+20 dB") {
         Measures quiet = baseMeasures();
         quiet.noiseDb = -90.0f;
@@ -651,6 +676,12 @@ TEST_CASE("Computed settings always lie inside the parameter ranges", "[voice]")
                         CHECK(std::isfinite(getValue(s, spec.id)));
                         CHECK(getValue(s, spec.id) >= spec.min);
                         CHECK(getValue(s, spec.id) <= spec.max);
+                    }
+                    // The gate closes at least 3 dB above the noise, as far as the open threshold's own
+                    // range (-80..0 dBFS) leaves room for it.
+                    if (n + 5.0f <= 0.0f) {
+                        INFO(presetKey(id).toStdString() << " N=" << n << " S=" << sp);
+                        CHECK(s.gate.openDb - s.gate.hysteresisDb >= n + 3.0f - 1e-4f);
                     }
                 }
             }
