@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <random>
 #include <vector>
@@ -119,6 +120,64 @@ TEST_CASE("Svf split reconstructs the input exactly", "[voice]") {
         maxErr = std::max(maxErr, std::abs(b.low + svf.k() * b.band + b.high - x));
     }
     CHECK(maxErr < 1e-5f);
+}
+
+TEST_CASE("Svf ignores non-finite parameters and keeps its previous coefficients", "[voice]") {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    Svf svf;
+    svf.setup(SvfShape::bell, kFs, 1000.0f, 1.0f, 6.0f);
+    const float before = magnitudeDb(svf, 1000.0, kFs);
+    REQUIRE(before == Approx(6.0f).margin(0.1));
+
+    svf.setup(SvfShape::bell, kFs, nan, 1.0f, 6.0f);
+    svf.setup(SvfShape::bell, kFs, 1000.0f, inf, 6.0f);
+    svf.setup(SvfShape::lowpass, kFs, 1000.0f, 1.0f, -inf);
+    svf.setup(SvfShape::highShelf, kFs, 1000.0f, nan, nan);
+    CHECK(magnitudeDb(svf, 1000.0, kFs) == Approx(before).margin(1e-4));
+    CHECK(std::isfinite(svf.process(0.5f)));
+}
+
+TEST_CASE("Svf bell and shelves match the textbook output mix", "[voice]") {
+    // Reference: the mixes computed from the split bands, with A = 10^(gainDb / 40).
+    struct Case {
+        SvfShape shape;
+        float hz;
+        float gainDb;
+    };
+    const Case cases[] = {{SvfShape::bell, 3500.0f, 6.0f},
+                          {SvfShape::bell, 300.0f, -9.0f},
+                          {SvfShape::lowShelf, 150.0f, 5.0f},
+                          {SvfShape::highShelf, 10000.0f, -7.0f},
+                          {SvfShape::lowpass, 2000.0f, 0.0f},
+                          {SvfShape::bandpass, 2000.0f, 0.0f},
+                          {SvfShape::highpass, 2000.0f, 0.0f}};
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    for (const Case& c : cases) {
+        Svf out;
+        Svf ref;
+        out.setup(c.shape, kFs, c.hz, 0.9f, c.gainDb);
+        ref.setup(c.shape, kFs, c.hz, 0.9f, c.gainDb);
+        const float a = std::pow(10.0f, c.gainDb / 40.0f);
+        float maxErr = 0.0f;
+        for (int i = 0; i < 4800; ++i) {
+            const float x = dist(rng);
+            const auto b = ref.split(x);
+            const float k = ref.k();
+            float expected = x;
+            switch (c.shape) {
+            case SvfShape::lowpass: expected = b.low; break;
+            case SvfShape::bandpass: expected = k * b.band; break;
+            case SvfShape::highpass: expected = b.high; break;
+            case SvfShape::bell: expected = x + k * (a * a - 1.0f) * b.band; break;
+            case SvfShape::lowShelf: expected = x + k * (a - 1.0f) * b.band + (a * a - 1.0f) * b.low; break;
+            case SvfShape::highShelf: expected = a * a * x + k * (1.0f - a) * a * b.band + (1.0f - a * a) * b.low; break;
+            }
+            maxErr = std::max(maxErr, std::abs(out.process(x) - expected));
+        }
+        CHECK(maxErr < 1e-5f);
+    }
 }
 
 TEST_CASE("DelayLine returns the sample from delay samples ago", "[voice]") {

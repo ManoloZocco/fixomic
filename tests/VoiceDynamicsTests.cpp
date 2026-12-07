@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <random>
 #include <vector>
@@ -200,6 +201,50 @@ TEST_CASE("Gate starts at its target state and follows later changes smoothly", 
     CHECK(gate.gainDb() > -14.0f);
 }
 
+TEST_CASE("Gate treats a non-finite sample as silence", "[voice]") {
+    Gate gate;
+    setUpGate(gate);
+    std::vector<float> input;
+    for (int i = 0; i < msToSamples(600); ++i) {
+        input.push_back(dbToGain(-20.0f) * static_cast<float>(std::sin(2.0 * std::numbers::pi * 1000.0 * i / kFs)));
+    }
+    const size_t nanAt = static_cast<size_t>(msToSamples(300));
+    const size_t infAt = nanAt + 1000;
+    const auto reference = runGate(gate, input);
+    input[nanAt] = std::numeric_limits<float>::quiet_NaN();
+    input[infAt] = -std::numeric_limits<float>::infinity();
+    setUpGate(gate);
+    const auto trace = runGate(gate, input);
+    for (size_t i = 0; i < input.size(); ++i) {
+        REQUIRE(std::isfinite(trace.output[i]));
+        REQUIRE(std::isfinite(trace.gainDb[i]));
+    }
+    // Delayed by the look-ahead, the bad samples come out as zeros; everything after is intact.
+    CHECK(trace.output[nanAt + kGateLookahead] == 0.0f);
+    CHECK(trace.output[infAt + kGateLookahead] == 0.0f);
+    CHECK(trace.open.back());
+    CHECK(trace.output.back() == Approx(reference.output.back()).margin(1e-6));
+}
+
+TEST_CASE("Gate follows a range change while closed at the release rate", "[voice]") {
+    GateParams params;
+    params.rangeDb = -30.0f;
+    Gate gate;
+    setUpGate(gate, params); // starts closed at -30
+    float first = 0.0f;
+    gate.process(&first, 1); // leave the "fresh" state, where parameters snap
+    REQUIRE(gate.gainDb() == Approx(-30.0f));
+
+    params.rangeDb = -6.0f;
+    gate.setParams(params);
+    std::vector<float> silence(static_cast<size_t>(msToSamples(100)), 0.0f);
+    gate.process(silence.data(), static_cast<int>(silence.size()));
+    // The attack time (1 ms) would have reached -6 long ago; the release rate (6 dB over
+    // releaseMs) has only moved about 4 dB in 100 ms.
+    CHECK(gate.gainDb() < -25.0f);
+    CHECK(gate.gainDb() > -28.0f);
+}
+
 namespace {
 
 LimiterParams limiterParams(bool on = true) {
@@ -316,4 +361,24 @@ TEST_CASE("PeakLimiter recovers after a peak and reports the reduction", "[voice
     limiter.process(signal.data() + 2000 + rest - 1000, 1000); // the meter covers the last call only
     CHECK(limiter.gainReductionDb() == Approx(0.0f).margin(0.01));
     CHECK(signal.back() == Approx(0.1f).margin(1e-4));
+}
+
+TEST_CASE("PeakLimiter treats a non-finite sample as silence", "[voice]") {
+    PeakLimiter limiter;
+    setUpLimiter(limiter, limiterParams());
+    std::vector<float> input(4800);
+    for (size_t i = 0; i < input.size(); ++i) {
+        input[i] = dbToGain(-12.0f) * static_cast<float>(std::sin(2.0 * std::numbers::pi * 440.0 * static_cast<double>(i) / kFs));
+    }
+    std::vector<float> output = input;
+    output[1000] = std::numeric_limits<float>::quiet_NaN();
+    output[2000] = std::numeric_limits<float>::infinity();
+    limiter.process(output.data(), static_cast<int>(output.size()));
+    for (size_t i = 0; i < output.size(); ++i) {
+        REQUIRE(std::isfinite(output[i]));
+        float expected = i >= kLimiterLookahead ? input[i - kLimiterLookahead] : 0.0f;
+        if (i == 1000 + kLimiterLookahead || i == 2000 + kLimiterLookahead) expected = 0.0f;
+        REQUIRE(std::abs(output[i] - expected) < 1e-6f);
+    }
+    CHECK(limiter.gainReductionDb() == Approx(0.0f).margin(1e-6));
 }

@@ -32,8 +32,9 @@ public:
         float high = 0.0f;
     };
 
-    // hz is clamped to [10, 0.49 * sampleRate]. Keeps the filter state, so it can be called while
-    // processing to retune.
+    // hz is clamped to [10, 0.49 * sampleRate] and gainDb to +-80. Keeps the filter state, so it can
+    // be called while processing to retune. A non-finite hz, q or gainDb is ignored: the previous
+    // coefficients stay.
     void setup(SvfShape shape, double sampleRate, float hz, float q, float gainDb = 0.0f) noexcept;
     void reset() noexcept;
 
@@ -51,7 +52,10 @@ private:
     float a2_ = 0.0f;
     float a3_ = 0.0f;
     float k_ = 1.0f;
-    float gainA_ = 1.0f; // A = 10^(gainDb / 40)
+    // Output mix y = m0 * x + m1 * band + m2 * low, set by setup() for the current shape.
+    float m0_ = 0.0f;
+    float m1_ = 0.0f;
+    float m2_ = 1.0f;
     float ic1_ = 0.0f;
     float ic2_ = 0.0f;
 };

@@ -63,7 +63,7 @@ void Gate::process(float* io, int n) noexcept {
     const float closeDb = openDb - params_.hysteresisDb;
     float linear = dbToGain(gain_); // refreshed only while the gain moves
     for (int i = 0; i < n; ++i) {
-        const float x = io[i];
+        const float x = std::isfinite(io[i]) ? io[i] : 0.0f; // NaN / inf must not poison the state
 
         const float meanSquare = meanSquare_.process(highpass_.process(x));
         const float levelDb = 10.0f * std::log10(meanSquare + 1e-12f);
@@ -75,9 +75,10 @@ void Gate::process(float* io, int n) noexcept {
             else openState_ = false;
         }
 
+        // Attack only while opening; closing and range changes move at the release rate.
         const float target = (!params_.on || openState_) ? 0.0f : rangeDb_;
         if (gain_ < target) {
-            gain_ = std::min(target, gain_ + attackStep_);
+            gain_ = std::min(target, gain_ + (target == 0.0f ? attackStep_ : releaseStep_));
             linear = dbToGain(gain_);
         } else if (gain_ > target) {
             gain_ = std::max(target, gain_ - releaseStep_);
@@ -125,7 +126,7 @@ void PeakLimiter::process(float* io, int n) noexcept {
     float lowestGain = 1.0f;
     const int capacity = window_;
     for (int i = 0; i < n; ++i) {
-        const float x = io[i];
+        const float x = std::isfinite(io[i]) ? io[i] : 0.0f; // NaN / inf must not poison the state
 
         // Gain this sample needs to stay at or under the ceiling.
         const float magnitude = std::abs(x);

@@ -22,11 +22,13 @@ float onePoleCoefficient(float timeMs, double sampleRate) noexcept {
 }
 
 void Svf::setup(SvfShape shape, double sampleRate, float hz, float q, float gainDb) noexcept {
+    // A non-finite parameter would poison the coefficients for good: keep the previous ones.
+    if (!std::isfinite(hz) || !std::isfinite(q) || !std::isfinite(gainDb)) return;
+
     shape_ = shape;
     const double clampedHz = std::clamp(static_cast<double>(hz), 10.0, 0.49 * sampleRate);
     const double qSafe = std::max(static_cast<double>(q), 0.01);
-    const double a = std::pow(10.0, static_cast<double>(gainDb) / 40.0);
-    gainA_ = static_cast<float>(a);
+    const double a = std::pow(10.0, std::clamp(static_cast<double>(gainDb), -80.0, 80.0) / 40.0);
 
     double g = std::tan(std::numbers::pi * clampedHz / sampleRate);
     double k = 1.0 / qSafe;
@@ -44,6 +46,22 @@ void Svf::setup(SvfShape shape, double sampleRate, float hz, float q, float gain
     a2_ = static_cast<float>(a2);
     a3_ = static_cast<float>(g * a2);
     k_ = static_cast<float>(k);
+
+    // Output mix: y = m0 * x + m1 * band + m2 * low (the highpass is x - k * band - low).
+    double m0 = 1.0;
+    double m1 = 0.0;
+    double m2 = 0.0;
+    switch (shape) {
+    case SvfShape::lowpass: m0 = 0.0; m2 = 1.0; break;
+    case SvfShape::bandpass: m0 = 0.0; m1 = k; break;
+    case SvfShape::highpass: m1 = -k; m2 = -1.0; break;
+    case SvfShape::bell: m1 = k * (a * a - 1.0); break;
+    case SvfShape::lowShelf: m1 = k * (a - 1.0); m2 = a * a - 1.0; break;
+    case SvfShape::highShelf: m0 = a * a; m1 = k * (1.0 - a) * a; m2 = 1.0 - a * a; break;
+    }
+    m0_ = static_cast<float>(m0);
+    m1_ = static_cast<float>(m1);
+    m2_ = static_cast<float>(m2);
 }
 
 void Svf::reset() noexcept {
@@ -61,17 +79,12 @@ Svf::Bands Svf::split(float x) noexcept {
 }
 
 float Svf::process(float x) noexcept {
-    const auto [low, band, high] = split(x);
-    const float a = gainA_;
-    switch (shape_) {
-    case SvfShape::lowpass: return low;
-    case SvfShape::bandpass: return k_ * band;
-    case SvfShape::highpass: return high;
-    case SvfShape::bell: return x + k_ * (a * a - 1.0f) * band;
-    case SvfShape::lowShelf: return x + k_ * (a - 1.0f) * band + (a * a - 1.0f) * low;
-    case SvfShape::highShelf: return a * a * x + k_ * (1.0f - a) * a * band + (1.0f - a * a) * low;
-    }
-    return x;
+    const float v3 = x - ic2_;
+    const float v1 = a1_ * ic1_ + a2_ * v3;
+    const float v2 = ic2_ + a2_ * ic1_ + a3_ * v3;
+    ic1_ = 2.0f * v1 - ic1_;
+    ic2_ = 2.0f * v2 - ic2_;
+    return m0_ * x + m1_ * v1 + m2_ * v2;
 }
 
 void DelayLine::prepare(int maxDelay) {
