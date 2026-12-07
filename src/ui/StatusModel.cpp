@@ -73,6 +73,13 @@ StatusPresentation presentStatus(const EngineSnapshot& engine) {
     return make(StatusKind::Waiting, utf8("In attesa \u2014 nessuna app usa fixomic Mic"), state);
 }
 
+juce::String voiceNoAudioReason(const EngineSnapshot& engine) {
+    const auto status = presentStatus(engine);
+    const bool prompt = status.kind == StatusKind::Waiting && engine.state == EngineState::Error;
+    if (status.kind == StatusKind::Problem || status.kind == StatusKind::Bypass || prompt) return status.text;
+    return {};
+}
+
 // ---- StatusModel ------------------------------------------------------------------------------
 
 StatusModel::StatusModel(double driverMissingHoldSeconds)

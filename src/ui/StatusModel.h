@@ -39,6 +39,12 @@ struct StatusPresentation {
 // or Idle / Starting (waiting).
 StatusPresentation presentStatus(const EngineSnapshot&);
 
+// Why no audio can reach fixomic Voce in this engine state, for «Impara» when it gives up waiting
+// (VoiceProcessor::setNoAudioReason): presentStatus()'s text for a problem, a pending permission
+// prompt or global bypass; "" while the engine is starting, idle or running (nothing in the engine
+// stops the audio then: the cause is elsewhere, such as the Voce slot in bypass).
+juce::String voiceNoAudioReason(const EngineSnapshot&);
+
 // presentStatus() with the DriverMissing hold: during a Core Audio restart the engine reports
 // DriverMissing for 15 ms - 0.34 s before reopening, so DriverMissing is shown only once it has
 // lasted `driverMissingHoldSeconds`; until then the previous presentation stays. The first

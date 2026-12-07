@@ -4,6 +4,7 @@
 #include "platform/mac/DriverInstaller.h"
 #include "platform/mac/LoginItem.h"
 #include "ui/SetupModel.h"
+#include "ui/StatusModel.h"
 #include "ui/VoiceEditor.h"
 #include "voice/VoiceChain.h"
 
@@ -204,6 +205,13 @@ void AppController::timerCallback() {
         learnDemand_ = learning;
         updateDemand();
     }
+    // A Voce that learns hears why no audio can come, if the engine knows (its Learn says it on giving
+    // up). After the demand above: the engine has evaluated it.
+    if (learnDemand_) {
+        const auto reason = ui::voiceNoAudioReason(engineSnapshot());
+        for (auto* voice : voices)
+            if (voice->isLearning()) voice->setNoAudioReason(reason);
+    }
     updateVoiceMicrophones(voices);   // the volume may have changed elsewhere
     // The open IO's latency counts the AEC only once it processes (from the first blocks after the
     // open, or never without a reference): a model change for the panel's latency row.
@@ -244,6 +252,16 @@ PendingPermission AppController::pendingPermission() const { return backend_.pen
 juce::String AppController::lastWarning() const { return backend_.warning(); }
 
 std::optional<mac::WarningKind> AppController::lastWarningKind() const { return backend_.warningKind(); }
+
+ui::EngineSnapshot AppController::engineSnapshot() const {
+    ui::EngineSnapshot s;
+    s.state = engine_.state();
+    s.pendingPermission = backend_.pendingPermission();
+    s.lastError = engine_.lastError();
+    s.globalBypass = config_.globalBypass;
+    s.micSelected = config_.inputDeviceUid.isNotEmpty();
+    return s;
+}
 
 std::optional<mac::PrivacyPane> AppController::lastWarningPane() const {
     const auto kind = backend_.warningKind();

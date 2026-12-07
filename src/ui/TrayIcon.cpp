@@ -12,16 +12,6 @@ namespace {
 
 double nowSeconds() { return juce::Time::getMillisecondCounterHiRes() / 1000.0; }
 
-EngineSnapshot snapshotOf(const AppController& app) {
-    EngineSnapshot s;
-    s.state = app.engineState();
-    s.pendingPermission = app.pendingPermission();
-    s.lastError = app.lastError();
-    s.globalBypass = app.config().globalBypass;
-    s.micSelected = app.config().inputDeviceUid.isNotEmpty();
-    return s;
-}
-
 // Template images are 20 x 20 pt (the size JUCE gives the status item), drawn at 2x: 40 x 40 px.
 constexpr int kIconPixels = 40;
 constexpr float kStroke = 3.0f;   // 1.5 pt
@@ -129,7 +119,7 @@ const StatusPresentation& TrayIcon::status() const { return model_.current(); }
 
 void TrayIcon::refreshStatus() {
     const double now = nowSeconds();
-    const auto& status = model_.update(snapshotOf(app_), now);
+    const auto& status = model_.update(app_.engineSnapshot(), now);
     const IconLook look{status.kind, app_.inputClipping()};
     if (iconShown_ != look) {
         const auto image = iconImage(look.kind, look.clipping);

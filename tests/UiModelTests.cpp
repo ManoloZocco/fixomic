@@ -106,6 +106,38 @@ TEST_CASE("global bypass shows unless a problem or a permission prompt matters m
     REQUIRE(presentStatus(s).kind == StatusKind::Waiting);
 }
 
+// AppController hands this to every fixomic Voce that learns, on each tick: when «Impara» gives up
+// waiting for audio, it says why (spec section 4, «lo stato del motore»), in the panel's own words.
+TEST_CASE("voiceNoAudioReason says why no audio reaches fixomic Voce, in the status line's words", "[ui][voice]") {
+    auto noMic = engine(EngineState::MicMissing);
+    noMic.micSelected = false;
+    REQUIRE(voiceNoAudioReason(noMic) == utf8("Nessun microfono scelto — fixomic Mic è in silenzio"));
+    REQUIRE(voiceNoAudioReason(engine(EngineState::MicMissing))
+            == utf8("Microfono non collegato — fixomic Mic è in silenzio"));
+    REQUIRE(voiceNoAudioReason(engine(EngineState::UnsupportedSampleRate)) == "Questo microfono non supporta 48 kHz");
+    REQUIRE(voiceNoAudioReason(engine(EngineState::DriverMissing)) == "Driver non installato");
+
+    auto denied = engine(EngineState::Error);
+    denied.lastError = utf8("Permesso microfono negato: abilitalo in Impostazioni di Sistema → Privacy e "
+                            "sicurezza → Microfono");
+    REQUIRE(voiceNoAudioReason(denied) == presentStatus(denied).text);
+    REQUIRE(voiceNoAudioReason(denied).startsWith(utf8("Errore — Permesso microfono negato")));
+    REQUIRE(voiceNoAudioReason(engine(EngineState::Error)) == "Errore");
+
+    auto prompt = engine(EngineState::Error);
+    prompt.pendingPermission = PendingPermission::Microphone;
+    REQUIRE(voiceNoAudioReason(prompt) == "In attesa del permesso per il microfono");
+
+    auto bypassed = engine(EngineState::Running);
+    bypassed.globalBypass = true;
+    REQUIRE(voiceNoAudioReason(bypassed) == utf8("Bypass — audio non elaborato"));
+
+    // Opening, idle or running: nothing in the engine stops the audio (the cause is elsewhere, for
+    // example the Voce slot in bypass), so no reason.
+    for (auto state : {EngineState::Starting, EngineState::Idle, EngineState::Running})
+        REQUIRE(voiceNoAudioReason(engine(state)).isEmpty());
+}
+
 // ---- StatusModel: DriverMissing hold ----------------------------------------------------------
 
 TEST_CASE("StatusModel shows DriverMissing only after it lasted the hold time", "[ui]") {

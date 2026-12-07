@@ -27,6 +27,9 @@ namespace fixomic {
 namespace voice {
 class VoiceProcessor;
 }
+namespace ui {
+struct EngineSnapshot;
+}
 
 // The running app: owns the config, the plugin catalog and chain, the DSP graph and the on-demand
 // engine, and wires the platform events (demand on fixomic Mic, device list, default output,
@@ -50,7 +53,9 @@ class VoiceProcessor;
 // EngineController::tick(), PluginChain::collectGarbage() and the debounced config save, and
 // notifies when the AEC starts or stops processing (it changes latency()). The same timer tells
 // every fixomic Voce which microphone is configured (and its input volume), and asks the engine to
-// keep the microphone open while one of them learns ("Impara"), as if something read fixomic Mic.
+// keep the microphone open while one of them learns ("Impara"), as if something read fixomic Mic;
+// a Voce that learns is also told why no audio can reach it (ui::voiceNoAudioReason of the engine's
+// state, "" when nothing in the engine stops it), which its Learn says if it gives up waiting.
 //
 // Config: config() is the single source of truth, also for the engine backend. It is saved 1 s
 // after the last change (settings, chain structure, bypass, plugin state, an editor closed; at most
@@ -103,6 +108,9 @@ public:
     // tap (ui::warningPane); nullopt for a tap that could not be created (opening a pane cannot fix
     // it, and the prompt may not have been shown) and without a warning.
     std::optional<mac::PrivacyPane> lastWarningPane() const;
+    // The engine as the status line presents it (ui::presentStatus): state, pending prompt, last
+    // error, global bypass, whether a microphone is chosen.
+    ui::EngineSnapshot engineSnapshot() const;
 
     // ---- config ------------------------------------------------------------------------------
     const Config& config() const;
