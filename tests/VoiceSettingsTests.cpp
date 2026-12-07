@@ -494,27 +494,26 @@ TEST_CASE("Low signal to noise keeps the gate shallow", "[voice]") {
     }
 }
 
-TEST_CASE("De-esser threshold follows sibilance only when there is some", "[voice]") {
-    Measures m = baseMeasures();
-    m.sibilanceDb = -4.0f;
-
-    m.sibilantFraction = 0.05f;
-    CHECK(computeSettings(PresetId::clearCall, &m, std::nullopt).ess.thresholdDb == Approx(-7.0f));
-    CHECK(computeSettings(PresetId::natural, &m, std::nullopt).ess.thresholdDb == Approx(-7.0f));
-
-    m.sibilantFraction = 0.01f; // "at least 1 %"
-    CHECK(computeSettings(PresetId::clearCall, &m, std::nullopt).ess.thresholdDb == Approx(-7.0f));
-
-    m.sibilantFraction = 0.005f;
-    CHECK(computeSettings(PresetId::clearCall, &m, std::nullopt).ess.thresholdDb == Approx(-8.0f));
-    CHECK(computeSettings(PresetId::warmFull, &m, std::nullopt).ess.thresholdDb == Approx(-9.0f));
-    CHECK(computeSettings(PresetId::natural, &m, std::nullopt).ess.thresholdDb == Approx(-6.0f));
-
-    m.sibilantFraction = 0.2f;
-    m.sibilanceDb = 5.0f;
-    CHECK(computeSettings(PresetId::clearCall, &m, std::nullopt).ess.thresholdDb == Approx(-2.0f));
-    m.sibilanceDb = -30.0f;
-    CHECK(computeSettings(PresetId::clearCall, &m, std::nullopt).ess.thresholdDb == Approx(-12.0f));
+TEST_CASE("The de-esser keeps the preset's threshold whatever the sibilance measures", "[voice]") {
+    // Its detection is relative (high band against the whole signal), so its threshold does not
+    // depend on the level and Learn leaves it alone: harsher sibilants simply exceed it more.
+    for (PresetId id : kAllPresets) {
+        const DeEsserParams& preset = presetShape(id).base.ess;
+        for (float fraction : {0.0f, 0.005f, 0.01f, 0.05f, 0.5f, 1.0f}) {
+            for (float sibilance : {-30.0f, -12.0f, -7.0f, -4.0f, 0.0f, 5.0f}) {
+                INFO(presetKey(id).toStdString() << " fraction " << fraction << " sibilance " << sibilance);
+                Measures m = baseMeasures();
+                m.sibilantFraction = fraction;
+                m.sibilanceDb = sibilance;
+                const auto s = computeSettings(id, &m, std::nullopt);
+                CHECK(s.ess.thresholdDb == preset.thresholdDb);
+                CHECK(s.ess.hz == preset.hz);
+                CHECK(s.ess.ratio == preset.ratio);
+                CHECK(s.ess.maxReductionDb == preset.maxReductionDb);
+                CHECK(s.ess.on == preset.on);
+            }
+        }
+    }
 }
 
 TEST_CASE("Tone corrections are bounded and one-sided where the spec says", "[voice]") {
@@ -626,11 +625,11 @@ TEST_CASE("Input volume changes shift the learned levels", "[voice]") {
         const auto reference = computeSettings(PresetId::clearCall, &plain, std::nullopt);
         CHECK(s.gate.openDb == Approx(reference.gate.openDb));
     }
-    SECTION("sibilance is a ratio and does not move") {
+    SECTION("the de-esser threshold stays the preset's at any volume") {
         Measures sib = at;
         sib.sibilantFraction = 0.1f;
         sib.sibilanceDb = -4.0f;
-        CHECK(computeSettings(PresetId::clearCall, &sib, -16.0f).ess.thresholdDb == Approx(-7.0f));
+        CHECK(computeSettings(PresetId::clearCall, &sib, -16.0f).ess.thresholdDb == Approx(-8.0f));
     }
 }
 

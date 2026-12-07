@@ -17,7 +17,7 @@ constexpr float kMinSpeechSeconds = 3.0f;
 constexpr float kSibilanceHz = 5000.0f;       // the de-esser's detector: highpass at 5 kHz, Q 0.707
 constexpr float kSibilanceQ = 0.707f;
 constexpr float kSibilantRatioDb = -12.0f;    // a speech frame whose band over 5 kHz is this loud is sibilant
-constexpr float kMinSibilantFraction = 0.01f; // below this the de-esser keeps the preset's threshold
+constexpr float kMinSibilantFraction = 0.01f; // below this the note says there are few sibilants
 constexpr float kStrongSibilanceDb = -5.0f;
 constexpr float kBandQ = 4.32f;               // a third of an octave
 constexpr float kMaxDeviationDb = 30.0f;
@@ -152,12 +152,13 @@ std::vector<juce::String> notesFor(const Measures& m) {
     }
     if (m.peakDb > kClipDb) notes.push_back(text("Il microfono satura: abbassane il volume nelle Impostazioni"));
 
+    // The de-esser's threshold is relative and stays the preset's: harsher sibilants exceed it more.
     if (m.sibilantFraction < kMinSibilantFraction) {
-        notes.push_back(text("Poche sibilanti: il de-esser resta come nel preset"));
+        notes.push_back(text("Poche sibilanti: il de-esser resta leggero"));
     } else if (m.sibilanceDb > kStrongSibilanceDb) {
-        notes.push_back(text("Sibilanti forti: il de-esser le ammorbidisce"));
+        notes.push_back(text("Sibilanti forti: il de-esser interviene di più"));
     } else {
-        notes.push_back(text("Sibilanti nella norma: il de-esser si regola sulla tua voce"));
+        notes.push_back(text("Sibilanti nella norma"));
     }
 
     const size_t before = notes.size();
@@ -246,7 +247,7 @@ LearnOutcome analyzeLearn(const float* silence, int silenceSamples, const float*
         m.peakDb = std::max(kFloorDb, gainToDb(peak));
         m.speechSeconds = speechSeconds;
         m.sibilantFraction = static_cast<float>(sibilants.size()) / static_cast<float>(ratios.size());
-        // With no sibilant frame the de-esser ignores this value; it is still a finite, honest number.
+        // With no sibilant frame: the 90th percentile of every speech frame (finite; only the note uses it).
         m.sibilanceDb = std::clamp(percentile(sibilants.empty() ? ratios : sibilants, 0.9), kFloorDb, 0.0f);
         const Tone tone = compareWithReference(bands);
         m.bodyDevDb = tone.body;

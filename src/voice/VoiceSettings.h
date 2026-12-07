@@ -81,8 +81,8 @@ struct Measures {
     float noiseDb = 0.0f;           // background noise (N)
     float speechDb = 0.0f;          // median level of the speech frames (S)
     float peakDb = 0.0f;
-    float sibilanceDb = 0.0f;       // 90th percentile of the high band / whole signal ratio
-    float sibilantFraction = 0.0f;  // share of speech frames that are sibilant (0..1)
+    float sibilanceDb = 0.0f;       // 90th percentile of the high band / whole signal ratio (note only)
+    float sibilantFraction = 0.0f;  // share of speech frames that are sibilant, 0..1 (note only)
     float bodyDevDb = 0.0f;
     float mudDevDb = 0.0f;
     float presenceDevDb = 0.0f;
@@ -95,8 +95,9 @@ struct Measures {
 // The settings for a preset, adapted to the measures if there are any. With no measures, or with
 // any non-finite field in them, this is the preset base. When both `measures->inputVolumeDb` and
 // `currentVolumeDb` are known, the learned noise and speech levels move by their difference (the
-// peak is not used by the mapping); the sibilance, being a ratio, does not. Every value of the
-// result lies inside its ParamSpec range.
+// peak is not used by the mapping). The sibilance measures change nothing: the de-esser detects
+// relatively, so its threshold does not depend on the level and stays the preset's. Every value of
+// the result lies inside its ParamSpec range.
 VoiceSettings computeSettings(PresetId id, const Measures* measures, std::optional<float> currentVolumeDb);
 
 // ---- User adjustments --------------------------------------------------------------------------

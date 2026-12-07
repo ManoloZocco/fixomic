@@ -190,7 +190,6 @@ constexpr float kShallowSpreadDb = 15.0f;  // voice - noise below which the gate
 constexpr float kShallowRangeDb = -6.0f;
 constexpr float kMinCloseGapDb = 3.0f;     // close threshold at least this far above the noise
 constexpr float kMinHysteresisDb = 2.0f;   // lower end of the gate_hysteresis_db range
-constexpr float kMinSibilantFraction = 0.01f;
 constexpr float kToneCorrectionGain = 0.5f; // half of the difference from the reference spectrum
 
 } // namespace
@@ -308,10 +307,8 @@ VoiceSettings computeSettings(PresetId id, const Measures* measures, std::option
         speech + Compressor::staticGainDb(speech, out.comp.thresholdDb, out.comp.ratio, out.comp.kneeDb);
     out.comp.makeupDb = std::clamp(kTargetSpeechDb - compressedSpeech, -6.0f, 20.0f);
 
-    // De-esser: only when there are enough sibilant frames to learn from.
-    if (measures->sibilantFraction >= kMinSibilantFraction) {
-        out.ess.thresholdDb = std::clamp(measures->sibilanceDb - 3.0f, -12.0f, -2.0f);
-    }
+    // De-esser: nothing to learn. It detects the high band relative to the whole signal, so its
+    // threshold does not depend on the level; harsher sibilants exceed the preset's threshold more.
 
     // EQ: half of the deviation from the reference, bounded; body and mud only ever cut.
     const float k = kToneCorrectionGain;

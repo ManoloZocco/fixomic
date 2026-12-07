@@ -211,8 +211,8 @@ Un pulsante *Impara la mia voce* nell'editor.
     chiusura segue l'isteresi del preset, mai sotto `N + 3 dB`;
   - compressore: soglia `S − profondità del preset`; compensazione per portare la voce compressa a −20 dBFS
     RMS, limitata tra −6 e +20 dB;
-  - de-esser: soglia relativa dal 90° percentile delle sibilanti, meno 3 dB, tra −12 e −2 dB; con meno
-    dell'1% di frame sibilanti resta quella del preset;
+  - de-esser: la soglia resta quella del preset (il rilevamento è relativo, quindi non dipende dal livello);
+    le sibilanti misurate servono solo per la nota del risultato e restano salvate;
   - EQ: correzione di metà della differenza dallo spettro medio, limitata a ±3 dB, su Corpo (solo tagli: non
     si gonfiano i bassi di una voce che ne ha pochi), Fango (solo tagli), Presenza e Aria (da −3 a +2 dB).
 - **Controlli**: meno di 3 s di parlato → «Non ti ho sentito abbastanza: riprova più vicino al microfono»;

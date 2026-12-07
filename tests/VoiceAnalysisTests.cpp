@@ -31,6 +31,13 @@ LearnOutcome analyzeReading(const signals::Reading& options, float silenceNoiseD
     return analyze(silence, speech, fs);
 }
 
+bool hasNote(const LearnOutcome& outcome, const juce::String& text) {
+    for (const auto& note : outcome.notes) {
+        if (note == text) return true;
+    }
+    return false;
+}
+
 bool anyNoteContains(const LearnOutcome& outcome, const juce::String& text) {
     for (const auto& note : outcome.notes) {
         if (note.contains(text)) return true;
@@ -92,7 +99,21 @@ TEST_CASE("analyzeLearn measures noise, voice level and sibilants of a reading",
             CHECK(anyNoteContains(outcome, "Rumore di fondo"));
             CHECK_FALSE(anyNoteContains(outcome, "satura"));
             CHECK_FALSE(anyNoteContains(outcome, "rumore"));
+            // pure hiss: strong sibilants
+            CHECK(m.sibilanceDb > -5.0f);
+            CHECK(hasNote(outcome, juce::String::fromUTF8("Sibilanti forti: il de-esser interviene di più")));
         }
+    }
+    SECTION("milder sibilants are in the norm") {
+        signals::Reading options;
+        options.voicedSibilants = true;
+        const auto outcome = analyzeReading(options);
+        INFO(allNotes(outcome));
+        REQUIRE(outcome.ok);
+        CHECK(outcome.measures.sibilantFraction > 0.01f);
+        CHECK(outcome.measures.sibilanceDb < -5.0f);
+        CHECK(outcome.measures.sibilanceDb > -12.0f);
+        CHECK(hasNote(outcome, juce::String::fromUTF8("Sibilanti nella norma")));
     }
     SECTION("noise made in the silence is found in the pauses of the reading") {
         signals::Reading options;
@@ -107,6 +128,7 @@ TEST_CASE("analyzeLearn measures noise, voice level and sibilants of a reading",
         REQUIRE(outcome.ok);
         CHECK(outcome.measures.sibilantFraction < 0.01f);
         CHECK(std::isfinite(outcome.measures.sibilanceDb));
+        CHECK(hasNote(outcome, juce::String::fromUTF8("Poche sibilanti: il de-esser resta leggero")));
     }
 }
 

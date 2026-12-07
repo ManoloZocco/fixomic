@@ -81,6 +81,7 @@ struct Reading {
     float levelDb = -28.0f;          // RMS of a voiced syllable's steady part
     float sibilantLevelDb = -32.0f;  // RMS of a sibilant's steady part
     int sibilantEvery = 10;          // every n-th syllable is a sibilant (0: none)
+    bool voicedSibilants = false;    // sibilants are a voiced syllable with the hiss 6 dB under it
     float noiseDb = -60.0f;          // pink noise under the whole reading
     bool referenceSpectrum = false;  // voiced syllables shaped as kLtassDb instead of harmonics of 150 Hz
     std::function<double(double hz)> tilt; // extra gain (linear amplitude) per component, if set
@@ -90,7 +91,8 @@ struct Reading {
 // About 10 s of "reading": 200 ms syllables (20 ms ramps) separated by short pauses and, every few
 // syllables, a longer one. Voiced syllables are harmonics of about 150 Hz up to 4 kHz falling at
 // 6 dB per octave, or (referenceSpectrum) a dense set of partials whose power per third of an
-// octave follows the reference speech spectrum. Sibilants are white noise high-passed at 5 kHz.
+// octave follows the reference speech spectrum. Sibilants are white noise high-passed at 5 kHz,
+// alone or (voicedSibilants) 6 dB under a voiced syllable, which makes them milder.
 inline std::vector<float> reading(int n, const Reading& options) {
     const double fs = options.sampleRate;
     std::vector<float> out = pinkNoise(n, options.noiseDb, options.seed + 1000, fs);
@@ -103,16 +105,26 @@ inline std::vector<float> reading(int n, const Reading& options) {
     voice::Svf hp1, hp2;
     std::vector<float> chunk(static_cast<size_t>(syllable));
 
+    const auto rmsOf = [](const std::vector<float>& x) {
+        double sum = 0.0;
+        for (float v : x) sum += static_cast<double>(v) * v;
+        return std::sqrt(sum / static_cast<double>(std::max<size_t>(x.size(), 1)));
+    };
+
     int position = static_cast<int>(std::lround(0.15 * fs));
     for (int index = 1; position + syllable <= n; ++index) {
         const bool sibilant = options.sibilantEvery > 0 && index % options.sibilantEvery == 0;
+        std::vector<float> hiss;
         if (sibilant) {
             hp1.setup(voice::SvfShape::highpass, fs, 5000.0f, 0.707f);
             hp2.setup(voice::SvfShape::highpass, fs, 5000.0f, 0.707f);
             hp1.reset();
             hp2.reset();
-            for (auto& v : chunk) v = hp2.process(hp1.process(2.0f * random.nextFloat() - 1.0f));
-        } else {
+            hiss.resize(chunk.size());
+            for (auto& v : hiss) v = hp2.process(hp1.process(2.0f * random.nextFloat() - 1.0f));
+            chunk = hiss;
+        }
+        if (!sibilant || options.voicedSibilants) {
             partials.clear();
             if (options.referenceSpectrum) {
                 constexpr int perBand = 6;
@@ -134,6 +146,13 @@ inline std::vector<float> reading(int n, const Reading& options) {
                 }
             }
             for (auto& v : chunk) v = partials.next();
+            if (sibilant) {
+                const double voiced = std::max(rmsOf(chunk), 1e-12);
+                const double noise = std::max(rmsOf(hiss), 1e-12);
+                for (size_t i = 0; i < chunk.size(); ++i) {
+                    chunk[i] = static_cast<float>(chunk[i] / voiced + 0.5 * hiss[i] / noise);
+                }
+            }
         }
         // steady part at the wanted RMS, then the ramps
         double sum = 0.0;
