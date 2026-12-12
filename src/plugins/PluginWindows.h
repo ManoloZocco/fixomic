@@ -11,7 +11,8 @@
 namespace fixomic {
 
 // Editor windows of hosted plugins: at most one per instance. open() brings an existing window to
-// the front, where it is; a plugin without its own editor gets JUCE's generic parameter editor. A new
+// the front, where it is; a plugin without its own editor gets JUCE's generic parameter editor. Closing
+// a window hands the plugin its editor back (editorBeingDeleted), so the next one opens it again. A new
 // window goes where `placement` says (the menu-bar panel's window puts it beside the panel), else at
 // the position it was closed at (remembered in memory only, per instance), else centred.
 //

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "app/AppController.h"
+#include "plugins/PluginWindows.h"
 #include "support/VoiceSignals.h"
 #include "ui/Snapshot.h"
 #include "ui/VoiceEditor.h"
@@ -676,6 +677,39 @@ TEST_CASE("VoiceEditor explains each module in a one-line tooltip", "[gui][voice
         });
         CHECK(header != nullptr);
     }
+}
+
+TEST_CASE("fixomic Voce's window shows its own editor every time it opens", "[gui][voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    VoiceProcessor::setEditorFactory(&createVoiceEditor);
+    {
+        auto p = makeProcessor();
+        fixomic::PluginWindows windows;
+        const auto shownWindow = []() -> juce::DocumentWindow* {
+            for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i)
+                if (auto* w = dynamic_cast<juce::DocumentWindow*>(juce::Desktop::getInstance().getComponent(i));
+                    w != nullptr && w->isVisible())
+                    return w;
+            return nullptr;
+        };
+        for (int opening = 1; opening <= 3; ++opening) {
+            INFO("opening " << opening);
+            windows.open(*p);
+            auto* window = shownWindow();
+            REQUIRE(window != nullptr);
+            // Not JUCE's generic editor, which has no Learn and no presets.
+            CHECK(dynamic_cast<VoiceEditor*>(window->getContentComponent()) != nullptr);
+            if (opening == 2) {
+                windows.close(*p);
+            } else {   // as the user does: the title-bar button
+                window->getPeer()->handleUserClosingWindow();
+                REQUIRE(pumpUntil([&] { return !windows.isOpen(*p) && shownWindow() == nullptr; }));
+                pumpUntil([] { return false; }, 50);   // the window is deleted asynchronously
+            }
+            CHECK(p->getActiveEditor() == nullptr);   // closing gives the processor its editor back
+        }
+    }
+    VoiceProcessor::setEditorFactory(nullptr);
 }
 
 TEST_CASE("VoiceEditor refreshes only while it is on screen", "[gui][voice]") {

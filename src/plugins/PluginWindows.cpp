@@ -18,7 +18,12 @@ public:
     }
 
     ~Window() override {
-        // The editor goes before the window, while the plugin is still alive.
+        // The editor goes before the window, while the plugin is still alive, and the plugin lets go
+        // of it first: while a plugin still names an active editor, createEditorAndMakeActive() refuses
+        // (nullptr) and the next window would get the generic editor. Hosted AU and VST3 editors let go
+        // themselves; an in-process plugin's own editor (fixomic Voce) does not.
+        if (auto* editor = dynamic_cast<juce::AudioProcessorEditor*>(getContentComponent()))
+            plugin_.editorBeingDeleted(editor);
         clearContentComponent();
     }
 
