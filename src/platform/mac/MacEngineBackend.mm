@@ -366,7 +366,8 @@ void MacEngineBackend::startSilenceWatch()
         // Main queue; the timer is cancelled (closeIO) before `this` or `raw` go away.
         const bool heardSignal = refHeard_.exchange(false);
         const bool running = audioAccess_.outputRunning ? audioAccess_.outputRunning() : defaultOutputRunning();
-        if (raw->watch.update(heardSignal, running, kSilenceCheckSeconds))
+        // fixomic's own playback is not heard by the tap (it is excluded): it is not counted either.
+        if (raw->watch.update(heardSignal, running && !ownPlayback_, kSilenceCheckSeconds))
             warn(WarningKind::SystemAudioSilent, systemAudioSilentWarning());
     });
     dispatch_resume(timer->source);
@@ -381,6 +382,11 @@ void MacEngineBackend::stopSilenceWatch()
 void MacEngineBackend::forgetPrepared()
 {
     preparedBlock_ = 0;
+}
+
+void MacEngineBackend::setOwnPlaybackActive(bool active)
+{
+    ownPlayback_ = active;
 }
 
 void MacEngineBackend::applyFlags(bool aecEnabled, bool bypass)

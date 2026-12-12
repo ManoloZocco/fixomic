@@ -75,7 +75,8 @@ struct SystemAudioAccess {
 //     enable it.
 //   Unless the permission is known to be granted, a tap that delivers only digital silence for
 //     TapSilenceWatch::kSilentSeconds while the default output device is running raises onWarning
-//     (SystemAudioSilent), once per open. It can be a denied permission or just a quiet output (a
+//     (SystemAudioSilent), once per open; fixomic's own playback does not count
+//     (setOwnPlaybackActive()). It can be a denied permission or just a quiet output (a
 //     call where nobody speaks; the preflight stays stale after a prompt answered in this process),
 //     so the text says what fixomic sees and where to check, never that the permission is denied.
 //   requestMicrophone() / requestSystemAudio() (the first-run guide) share this state with openIO():
@@ -111,6 +112,11 @@ public:
     // Call after other code prepared the AEC stage or the chain with other settings: the next
     // openIO() prepares them again.
     void forgetPrepared();
+
+    // fixomic's own playback (the replay of the recording through the speakers). The tap excludes this
+    // process, so the tap reads that output as silence: while it is set, the seconds of running output
+    // do not count toward SystemAudioSilent. Main thread; kept across closeIO().
+    void setOwnPlaybackActive(bool active);
 
     // Of the open IO (nullopt when closed): device and buffer frames from the aggregate, aecFrames
     // when the AEC ran on the last block, pluginFrames unless globally bypassed.
@@ -193,6 +199,7 @@ private:
     juce::String audioRequestError_;         // why the last throwaway IO failed (Request::Failed)
     std::vector<std::function<void(bool)>> audioWaiters_;   // requestSystemAudio() callers
     std::atomic<bool> refHeard_{false};      // set by the IO thread on a non-zero tap sample
+    bool ownPlayback_ = false;               // main thread: see setOwnPlaybackActive()
     struct SilenceTimer;
     std::unique_ptr<SilenceTimer> silenceTimer_;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);   // guards the prompt completion

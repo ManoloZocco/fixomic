@@ -10,6 +10,7 @@
 #include "platform/mac/DemandMonitor.h"
 #include "platform/mac/FixomicDevices.h"
 #include "platform/mac/MacEngineBackend.h"
+#include "platform/mac/TapSilenceWatch.h"
 #include "platform/mac/WakeObserver.h"
 #include "ui/SetupModel.h"
 #include "support/TestPlugin.h"
@@ -715,6 +716,7 @@ struct SeamRig {
     fixomic::Config config;
     FakeOpener fake;
     mac::Permission audioStatus = mac::Permission::Granted;
+    bool outputRunning = false;   // the default output device, for the silence watch
     std::vector<mac::WarningKind> kinds;
     std::vector<juce::String> warnings;
     int cleared = 0;
@@ -723,7 +725,7 @@ struct SeamRig {
                                   chain,
                                   [this] { return config; },
                                   {[] { return mac::Permission::Granted; }, nullptr},
-                                  {[this] { return audioStatus; }, nullptr, [] { return false; }},
+                                  {[this] { return audioStatus; }, nullptr, [this] { return outputRunning; }},
                                   fake.opener()};
 
     SeamRig()
@@ -865,6 +867,35 @@ TEST_CASE("MacEngineBackend's silent-tap warning does not claim the permission i
     REQUIRE(text.contains("silenzio"));
     REQUIRE(text.contains("Registrazione schermo e audio di sistema"));
     REQUIRE(fixomic::ui::warningPane(mac::WarningKind::SystemAudioSilent) == mac::PrivacyPane::SystemAudio);
+}
+
+// fixomic's own playback (the replay of the recording) is excluded from the tap, so the tap reads it as
+// silence: while it plays, its seconds do not count toward the warning.
+TEST_CASE("Own playback does not count toward the system audio silence warning", "[mac]")
+{
+    SeamRig rig;
+    rig.audioStatus = mac::Permission::NotDetermined;   // no request here: the tap is made and watched
+    rig.outputRunning = true;
+    juce::String error;
+
+    SECTION("own playback active: no warning, however long it runs")
+    {
+        rig.backend.setOwnPlaybackActive(true);
+        REQUIRE(rig.backend.openIO(true, error));
+        REQUIRE(rig.backend.tapActive());
+        pumpMainLoop(mac::TapSilenceWatch::kSilentSeconds + 1.0, [] { return false; });
+        REQUIRE(rig.kinds.empty());
+        REQUIRE_FALSE(rig.backend.warningKind().has_value());
+        rig.backend.closeIO();
+    }
+    SECTION("otherwise the warning comes after kSilentSeconds of silence")
+    {
+        REQUIRE(rig.backend.openIO(true, error));
+        REQUIRE(rig.backend.tapActive());
+        pumpMainLoop(mac::TapSilenceWatch::kSilentSeconds + 3.0, [&] { return !rig.kinds.empty(); });
+        REQUIRE(rig.kinds == std::vector<mac::WarningKind>{mac::WarningKind::SystemAudioSilent});
+        rig.backend.closeIO();
+    }
 }
 
 // ---- hardware (deferred while audio must stay silent) ------------------------------------------

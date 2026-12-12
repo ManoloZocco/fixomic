@@ -47,6 +47,9 @@ void ProcessingGraph::armStartupMute(int muteSamples, int fadeSamples) noexcept 
     startupRequest_.store((std::uint64_t{1} << 63) | (mute << 32) | fade, std::memory_order_release);
 }
 
+void ProcessingGraph::setPreviewMute(bool muted) noexcept { previewMute_.store(muted); }
+bool ProcessingGraph::previewMuted() const noexcept { return previewMuted_.load(); }
+
 void ProcessingGraph::applyStartupGain(float* left, float* right, int n) noexcept {
     if (muteLeft_ == 0 && fadePosition_ >= fadeLength_) return;
     int i = 0;
@@ -63,6 +66,29 @@ void ProcessingGraph::applyStartupGain(float* left, float* right, int n) noexcep
     }
 }
 
+// The level moves one step per sample toward its target (0 muted, unity otherwise), from wherever it
+// is, so a flip mid-ramp reverses it without a jump. Being an integer, it reaches 0 and unity exactly.
+void ProcessingGraph::applyPreviewMute(float* left, float* right, int n, bool muted) noexcept {
+    const int target = muted ? 0 : kPreviewMuteFadeSamples;
+    if (previewLevel_ == target) {
+        if (muted) {   // written as zeros: a NaN from a plugin would survive a gain of 0
+            std::memset(left, 0, sizeof(float) * static_cast<size_t>(n));
+            std::memset(right, 0, sizeof(float) * static_cast<size_t>(n));
+        }
+        return;   // at unity the output is left untouched
+    }
+    for (int i = 0; i < n; ++i) {   // a block may end the ramp part way: the level then holds the target
+        if (previewLevel_ < target)
+            ++previewLevel_;
+        else if (previewLevel_ > target)
+            --previewLevel_;
+        const float gain = static_cast<float>(previewLevel_) / static_cast<float>(kPreviewMuteFadeSamples);
+        left[i] *= gain;
+        right[i] *= gain;
+    }
+    previewMuted_.store(previewLevel_ == 0);
+}
+
 void ProcessingGraph::process(const float* mic, const float* ref, float* outL, float* outR, int n) noexcept {
     if (n <= 0) return;
     const juce::ScopedNoDenormals noDenormals;   // the AEC and the plugins; restored on return
@@ -75,6 +101,7 @@ void ProcessingGraph::process(const float* mic, const float* ref, float* outL, f
 
     const bool micPresent = micPresent_.load();
     const bool bypass = bypass_.load();
+    const bool previewMute = previewMute_.load();
     const bool aecActive = micPresent && !bypass && aecEnabled_.load() && ref != nullptr;
     aecActive_.store(aecActive);
     if (aecActive) {
@@ -97,6 +124,7 @@ void ProcessingGraph::process(const float* mic, const float* ref, float* outL, f
         std::memset(outL, 0, sizeof(float) * static_cast<size_t>(n));
         std::memset(outR, 0, sizeof(float) * static_cast<size_t>(n));
         applyStartupGain(outL, outR, n);   // only advances the mute / fade position
+        applyPreviewMute(outL, outR, n, previewMute);
         inputMeter.push(outL, n);
         outputMeter.push(outL, n);
         return;
@@ -110,6 +138,7 @@ void ProcessingGraph::process(const float* mic, const float* ref, float* outL, f
         }
         inputMeter.push(mic, n);   // before the gain: `outL` may alias `mic`
         applyStartupGain(outL, outR, n);
+        applyPreviewMute(outL, outR, n, previewMute);
         sanitize(outL, n);
         sanitize(outR, n);
         outputMeter.push(outL, n);
@@ -149,6 +178,7 @@ void ProcessingGraph::process(const float* mic, const float* ref, float* outL, f
         }
 
         applyStartupGain(left, right, len);
+        applyPreviewMute(left, right, len, previewMute);
         sanitize(left, len);   // what the Bridge receives: never NaN / inf, never beyond +-1
         sanitize(right, len);
         outputMeter.push(left, len);

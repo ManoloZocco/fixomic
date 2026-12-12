@@ -595,3 +595,188 @@ TEST_CASE("ProcessingGraph does not mute the AEC's first activation or a steady 
     l1.insert(l1.end(), l2.begin(), l2.end());
     REQUIRE(l1 == continuous);
 }
+
+// ---- preview mute -------------------------------------------------------------------------------
+
+namespace {
+
+constexpr int kPreviewFade = ProcessingGraph::kPreviewMuteFadeSamples;
+
+// Gain of sample k while the preview mute falls from unity (0 from sample kPreviewFade - 1 on), and
+// while it rises from 0 (unity from sample kPreviewFade - 1 on).
+float fallingGain(int k) {
+    return static_cast<float>(std::max(kPreviewFade - k - 1, 0)) / static_cast<float>(kPreviewFade);
+}
+float risingGain(int k) {
+    return static_cast<float>(std::min(k + 1, kPreviewFade)) / static_cast<float>(kPreviewFade);
+}
+
+// A constant mic at unity or muted through the preview mute: the fall, the silence, the meter after
+// it, and the rise. `chainSeen` (may be null) counts the samples the chain processed.
+void requirePreviewFade(Rig& rig, float level, const int* chainSeen) {
+    const std::vector<float> mic(8 * kBlock, level);
+    std::vector<float> l, r;
+
+    rig.run(mic, nullptr, l, r);   // unmuted: the mic passes unchanged
+    REQUIRE(l == mic);
+    REQUIRE(r == mic);
+    REQUIRE_FALSE(rig.graph.previewMuted());
+
+    rig.graph.setPreviewMute(true);
+    const int seenBefore = chainSeen != nullptr ? *chainSeen : 0;
+    rig.run(mic, nullptr, l, r);
+    for (size_t k = 0; k < mic.size(); ++k) {
+        INFO("muted sample " << k);
+        REQUIRE(l[k] == Catch::Approx(level * fallingGain(static_cast<int>(k))).margin(1e-6));
+        REQUIRE(r[k] == l[k]);
+    }
+    REQUIRE(rig.graph.previewMuted());
+    if (chainSeen != nullptr) REQUIRE(*chainSeen - seenBefore == static_cast<int>(mic.size()));
+
+    // Six seconds of silence: the output meter falls from the mic's -6 dB to its floor (about 4.7 s).
+    rig.run(std::vector<float>(6 * 48000, level), nullptr, l, r);
+    REQUIRE(rig.graph.outputMeter.peakDb() <= -100.0f);
+    REQUIRE(rig.graph.previewMuted());
+
+    rig.graph.setPreviewMute(false);
+    rig.run(mic, nullptr, l, r);
+    for (size_t k = 0; k < mic.size(); ++k) {
+        INFO("rising sample " << k);
+        REQUIRE(l[k] == Catch::Approx(level * risingGain(static_cast<int>(k))).margin(1e-6));
+        REQUIRE(r[k] == l[k]);
+    }
+    REQUIRE_FALSE(rig.graph.previewMuted());
+}
+
+} // namespace
+
+TEST_CASE("Preview mute fades the graph's output to silence and back", "[graph][preview]") {
+    REQUIRE(kPreviewFade == 480);   // 10 ms at 48 kHz
+    Rig rig(false);
+    int chainSeen = 0;
+    auto probe = std::make_unique<TestPlugin>("probe");
+    probe->onProcess = [&](juce::AudioBuffer<float>& b) { chainSeen += b.getNumSamples(); };
+    rig.chain.add(std::move(probe));
+
+    SECTION("through the chain, which keeps processing the mic") {
+        requirePreviewFade(rig, 0.5f, &chainSeen);
+    }
+    SECTION("bypassed") {
+        rig.graph.setBypass(true);
+        requirePreviewFade(rig, 0.5f, nullptr);
+    }
+}
+
+TEST_CASE("Preview mute leaves the AEC and the chain running underneath", "[graph][preview][aec]") {
+    constexpr int kMutedSamples = 2048;   // 16 blocks: the fall, the hold, then the rise
+    const auto input = tone(8192);
+    const std::vector<float> ref(input.size(), 0.0f);
+
+    // Control: the same AEC and chain, never muted.
+    Rig control(false);
+    control.graph.setAecEnabled(true);
+    std::vector<float> expected, unused;
+    control.run(input, &ref, expected, unused);
+
+    Rig muted(false);
+    int chainSeen = 0;
+    auto probe = std::make_unique<TestPlugin>("probe");
+    probe->onProcess = [&](juce::AudioBuffer<float>& b) { chainSeen += b.getNumSamples(); };
+    muted.chain.add(std::move(probe));
+    muted.graph.setAecEnabled(true);
+    muted.graph.setPreviewMute(true);
+    const std::vector<float> micMuted(input.begin(), input.begin() + kMutedSamples);
+    const std::vector<float> refMuted(ref.begin(), ref.begin() + kMutedSamples);
+    std::vector<float> l, r, l2, r2;
+    muted.run(micMuted, &refMuted, l, r);
+    REQUIRE(muted.graph.aecActive());   // the AEC runs under the mute
+    REQUIRE(chainSeen == kMutedSamples);
+
+    muted.graph.setPreviewMute(false);
+    const std::vector<float> micRising(input.begin() + kMutedSamples, input.end());
+    const std::vector<float> refRising(ref.begin() + kMutedSamples, ref.end());
+    muted.run(micRising, &refRising, l2, r2);
+    l.insert(l.end(), l2.begin(), l2.end());
+    r.insert(r.end(), r2.begin(), r2.end());
+    REQUIRE(chainSeen == static_cast<int>(input.size()));
+
+    for (size_t k = kPreviewFade; k < static_cast<size_t>(kMutedSamples); ++k) REQUIRE(l[k] == 0.0f);
+    REQUIRE(r == l);
+    // Once the rise is over, the output is the control's bit for bit: the AEC and the chain never paused.
+    for (size_t k = kMutedSamples + kPreviewFade; k < input.size(); ++k) REQUIRE(l[k] == expected[k]);
+}
+
+TEST_CASE("Preview mute ramp continues from its current gain when it flips mid-ramp", "[graph][preview]") {
+    constexpr int kFlip = 240;   // half of the fall
+    Rig rig(false);
+    const std::vector<float> mic(1024, 0.5f);
+    std::vector<float> l, r, l2, r2;
+
+    rig.graph.setPreviewMute(true);
+    rig.run(std::vector<float>(mic.begin(), mic.begin() + kFlip), nullptr, l, r);
+    REQUIRE_FALSE(rig.graph.previewMuted());   // half way down: not silent yet
+    rig.graph.setPreviewMute(false);
+    rig.run(std::vector<float>(mic.begin() + kFlip, mic.end()), nullptr, l2, r2);
+    l.insert(l.end(), l2.begin(), l2.end());
+    REQUIRE_FALSE(rig.graph.previewMuted());
+
+    // Falls to the flip level (240 / 480), then rises from it one step per sample: no jump at the flip.
+    for (int k = 0; k < static_cast<int>(mic.size()); ++k) {
+        INFO("sample " << k);
+        const int level = k < kFlip ? kPreviewFade - (k + 1) : k + 1;
+        const float gain = static_cast<float>(std::min(level, kPreviewFade)) / static_cast<float>(kPreviewFade);
+        REQUIRE(l[static_cast<size_t>(k)] == Catch::Approx(0.5f * gain).margin(1e-6));
+    }
+    for (size_t k = 1; k < l.size(); ++k)
+        REQUIRE(std::abs(l[k] - l[k - 1]) <= 0.5f / kPreviewFade * 1.001f);
+}
+
+TEST_CASE("Preview mute also runs through the mic-absent and not-prepared branches", "[graph][preview]") {
+    SECTION("mic absent: the fall still runs, so the mic comes back already silent") {
+        Rig rig(false);
+        rig.graph.setPreviewMute(true);
+        rig.graph.setMicPresent(false);
+        std::vector<float> l(kBlock, 1.0f), r(kBlock, 1.0f);
+        for (int i = 0; i < 4; ++i) rig.graph.process(nullptr, nullptr, l.data(), r.data(), kBlock);
+        REQUIRE(rig.graph.previewMuted());
+
+        rig.graph.setMicPresent(true);
+        const std::vector<float> mic(kBlock, 0.5f);
+        rig.graph.process(mic.data(), nullptr, l.data(), r.data(), kBlock);
+        REQUIRE(std::all_of(l.begin(), l.end(), [](float v) { return v == 0.0f; }));
+        REQUIRE(std::all_of(r.begin(), r.end(), [](float v) { return v == 0.0f; }));
+    }
+    SECTION("not prepared: the mic passes through, faded") {
+        fixomic::AecStage aec;
+        PluginChain chain;
+        ProcessingGraph graph(aec, chain);
+        graph.setPreviewMute(true);
+        const std::vector<float> mic(4 * kBlock, 0.5f);
+        std::vector<float> l(mic.size()), r(mic.size());
+        for (size_t pos = 0; pos < mic.size(); pos += kBlock)
+            graph.process(mic.data() + pos, nullptr, l.data() + pos, r.data() + pos, kBlock);
+        for (int k = 0; k < static_cast<int>(mic.size()); ++k) {
+            INFO("sample " << k);
+            REQUIRE(l[static_cast<size_t>(k)] == Catch::Approx(0.5f * fallingGain(k)).margin(1e-6));
+            REQUIRE(r[static_cast<size_t>(k)] == l[static_cast<size_t>(k)]);
+        }
+        REQUIRE(graph.previewMuted());
+    }
+}
+
+TEST_CASE("Preview mute never allocates", "[graph][preview][alloc]") {
+    Rig rig;
+    rig.graph.setAecEnabled(true);
+    std::vector<float> mic(kBlock, 0.1f), ref(kBlock, 0.2f), l(kBlock), r(kBlock);
+    rig.graph.process(mic.data(), ref.data(), l.data(), r.data(), kBlock);   // warm-up
+
+    fixomic::test::startCountingAllocations();
+    rig.graph.setPreviewMute(true);
+    for (int i = 0; i < 10; ++i) rig.graph.process(mic.data(), ref.data(), l.data(), r.data(), kBlock);
+    const bool muted = rig.graph.previewMuted();   // 1280 samples: the fall is over
+    rig.graph.setPreviewMute(false);
+    for (int i = 0; i < 10; ++i) rig.graph.process(mic.data(), ref.data(), l.data(), r.data(), kBlock);
+    REQUIRE(fixomic::test::stopCountingAllocations() == 0);
+    REQUIRE(muted);
+    REQUIRE(l[kBlock - 1] != 0.0f);
+}
