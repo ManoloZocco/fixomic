@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <ostream>
 #include <set>
 #include <vector>
 
@@ -837,13 +838,31 @@ public:
     SinkLog& log;
 };
 
+// One change of the preview's silence on fixomic Mic, with what the graph and the backend held right
+// after the app's hook had told them (read from the graph and the backend themselves, not from the preview
+// controller's own idea of it): the silence must really reach them, in both directions.
+struct Silence {
+    bool muted;          // the change: the silence put on (true) or lifted (false)
+    bool graphRequest;   // ProcessingGraph: fixomic Mic is asked to be silent
+    bool ownPlayback;    // MacEngineBackend: fixomic itself plays on the output
+    bool operator==(const Silence&) const = default;
+};
+std::ostream& operator<<(std::ostream& out, const Silence& s) {
+    return out << "{muted " << s.muted << ", graph " << s.graphRequest << ", own playback " << s.ownPlayback << "}";
+}
+constexpr Silence kSilenceOn{true, true, true};
+constexpr Silence kSilenceOff{false, false, false};
+
 struct AppDir {
     juce::File dir = juce::File::getSpecialLocation(juce::File::tempDirectory)
                          .getNonexistentChildFile("fixomic-voice-app", "", false);
+    // Every change of the silence, in order. Outlives the app it is given to (declare the AppDir first):
+    // the last change is made while the app is destroyed.
+    std::vector<Silence> silence;
     AppDir() { REQUIRE(dir.createDirectory()); }
     ~AppDir() { dir.deleteRecursively(); }
 
-    AppController::Options options(SinkLog& sink) const {
+    AppController::Options options(SinkLog& sink) {
         AppController::Options o;
         o.configFile = dir.getChildFile("config.xml");
         o.pluginCacheFile = dir.getChildFile("plugins.xml");
@@ -854,6 +873,9 @@ struct AppDir {
         REQUIRE(noPlugins.createDirectory());
         o.catalog.vst3SearchPath = juce::FileSearchPath(noPlugins.getFullPathName());
         o.previewSink = [&sink] { return std::make_unique<SilentSink>(sink); };
+        o.previewSilenceProbe = [this](bool muted, bool graphRequest, bool ownPlayback) {
+            silence.push_back({muted, graphRequest, ownPlayback});
+        };
         return o;
     }
 };
@@ -1009,6 +1031,9 @@ TEST_CASE("The app plays the recording, silences fixomic Mic and tells the panel
     CHECK(preview()->state(*v).playing);
     CHECK(app.engineSnapshot().previewing);   // the silence is on: the panel says it
     CHECK(notified > 0);                      // ...and was told at once
+    // ...and it reached the graph (fixomic Mic is asked to be silent) and the backend (fixomic plays),
+    // once, before the sink had anything to play.
+    CHECK(tmp.silence == std::vector<Silence>{kSilenceOn});
 
     SECTION("a stop lifts the silence once the output has stopped, and tells the panel again") {
         notified = 0;
@@ -1017,12 +1042,14 @@ TEST_CASE("The app plays the recording, silences fixomic Mic and tells the panel
         CHECK(pumpUntil([&] { return !app.engineSnapshot().previewing; }, kReleaseWaitMs));
         CHECK_FALSE(sink.running);
         CHECK(notified > 0);
+        CHECK(tmp.silence == std::vector<Silence>{kSilenceOn, kSilenceOff});   // lifted in the graph and the backend
     }
     SECTION("a Voce that starts recording ends the playback") {
         v->startRecording();
         CHECK(pumpUntil([&] { return !preview()->state(*v).playing; }));
         CHECK(pumpUntil([&] { return !app.engineSnapshot().previewing; }, kReleaseWaitMs));
         CHECK_FALSE(sink.running);
+        CHECK(tmp.silence == std::vector<Silence>{kSilenceOn, kSilenceOff});
         v->stopRecording();
     }
     SECTION("fixomic leaving the foreground ends it, coming back does not start it") {
@@ -1033,6 +1060,7 @@ TEST_CASE("The app plays the recording, silences fixomic Mic and tells the panel
         CHECK(pumpUntil([&] { return !app.engineSnapshot().previewing; }, kReleaseWaitMs));
         fixomic::test::postAppActivation(true);
         CHECK_FALSE(preview()->state(*v).playing);
+        CHECK(tmp.silence == std::vector<Silence>{kSilenceOn, kSilenceOff});
     }
     app.onModelChanged = nullptr;
 }
@@ -1051,11 +1079,17 @@ TEST_CASE("Removing a Voce that is playing stops the preview first", "[gui][voic
     REQUIRE(sink.running);
     REQUIRE(app.engineSnapshot().previewing);
 
+    REQUIRE(tmp.silence == std::vector<Silence>{kSilenceOn});
+
     app.removePlugin(0);   // the output stops at once, before the processor can go
     CHECK_FALSE(sink.running);
     CHECK(app.slots().empty());
-    // The silence is lifted a moment after the output stopped, not before.
+    // The silence is lifted a moment after the output stopped, not before: still on in the graph and the
+    // backend now (nothing ran the timer yet), off in both once it has.
+    CHECK(app.engineSnapshot().previewing);
+    CHECK(tmp.silence == std::vector<Silence>{kSilenceOn});
     CHECK(pumpUntil([&] { return !app.engineSnapshot().previewing; }, kReleaseWaitMs));
+    CHECK(tmp.silence == std::vector<Silence>{kSilenceOn, kSilenceOff});
     pumpUntil([] { return false; }, 300);   // the retired plugin is destroyed by a tick
 }
 
@@ -1149,4 +1183,8 @@ TEST_CASE("The app going away while the voice plays stops the output before the 
     CHECK(preview() == nullptr);
     // ...and nobody is told of it: the app's owner may be destroying what its handler reaches.
     CHECK(notified == notifiedOnGoing);
+    // The graph and the backend go with the app, so what they held cannot be read after it. What can: the
+    // last change the app's hook made to them, read from them as it was made, while they still existed
+    // (the preview controller is destroyed before them): the silence was lifted, not left on.
+    CHECK(tmp.silence == std::vector<Silence>{kSilenceOn, kSilenceOff});
 }

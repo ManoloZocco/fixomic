@@ -70,6 +70,8 @@ public:
     void setPreviewMute(bool) noexcept;
     // True once the output gain has reached 0 (written by the audio thread, read from any thread).
     bool previewMuted() const noexcept;
+    // Tests: the last setPreviewMute(), which previewMuted() follows only while process() runs.
+    bool previewMuteRequestedForTesting() const noexcept { return previewMute_.load(); }
     static constexpr int kPreviewMuteFadeSamples = 480;   // 10 ms at 48 kHz
 
     Meter inputMeter, outputMeter;

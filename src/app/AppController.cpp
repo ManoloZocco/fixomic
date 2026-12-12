@@ -48,6 +48,7 @@ AppController::AppController(Options options)
       graph_(aec_, chain_),
       backend_(graph_, aec_, chain_, [this] { return config_; }),
       engine_(backend_, [] { return nowMs() / 1000.0; }),
+      previewSilenceProbe_(std::move(options.previewSilenceProbe)),
       preview_(makePreviewSink(options.previewSink), previewHooks()),
       demand_([this](bool inUse) {
           post([inUse](AppController& c) {
@@ -173,6 +174,8 @@ PreviewController::Hooks AppController::previewHooks() {
         graph_.setPreviewMute(muted);
         backend_.setOwnPlaybackActive(muted);
         notify();
+        if (previewSilenceProbe_)
+            previewSilenceProbe_(muted, graph_.previewMuteRequestedForTesting(), backend_.ownPlaybackActiveForTesting());
     };
     hooks.callListening = [this] { return appDemand_; };   // an app reads fixomic Mic: it hears the silence
     return hooks;

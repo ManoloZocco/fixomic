@@ -117,6 +117,7 @@ public:
     // process, so the tap reads that output as silence: while it is set, the seconds of running output
     // do not count toward SystemAudioSilent. Main thread; kept across closeIO().
     void setOwnPlaybackActive(bool active);
+    bool ownPlaybackActiveForTesting() const { return ownPlayback_; }   // tests: what it was last given
 
     // Of the open IO (nullopt when closed): device and buffer frames from the aggregate, aecFrames
     // when the AEC ran on the last block, pluginFrames unless globally bypassed.

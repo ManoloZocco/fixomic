@@ -102,6 +102,10 @@ public:
         PluginFactory restoreFactory;     // tests: loads the saved chain instead of the catalog's formats
         // tests: the output the preview plays on, instead of the Mac's (a sink that plays nothing)
         std::function<std::unique_ptr<voice::PreviewSink>()> previewSink;
+        // tests: called after each change of the preview's silence (`muted`) with what the graph and the
+        // backend then hold (the graph's request to silence fixomic Mic, the backend's own-playback flag),
+        // read from them. The last call, lifting it, is made while the controller is destroyed.
+        std::function<void(bool muted, bool graphRequest, bool ownPlayback)> previewSilenceProbe;
     };
 
     AppController();
@@ -271,6 +275,8 @@ private:
     EngineController engine_;
     bool appDemand_ = false;       // declared before demand_, whose callback stores it
     bool captureDemand_ = false;   // some fixomic Voce is learning or recording
+    // Options::previewSilenceProbe; before preview_, whose last mute() is made as it is destroyed.
+    std::function<void(bool, bool, bool)> previewSilenceProbe_;
     // After chain_ (and after graph_ and backend_, which its silence reaches): it is destroyed before
     // the plugins its player reads. Stopped, and taken off voice::setPreview(), first of all by ~AppController.
     PreviewController preview_;
