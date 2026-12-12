@@ -285,6 +285,12 @@ private:
 
     void captureInput(const float* input, int n) noexcept; // audio thread
     std::unique_ptr<Capture> withdrawCapture();           // the audio thread no longer sees it
+    // Learn's and a recording's way in: a buffer of `total` samples is published to the audio thread
+    // (any one still owned is withdrawn first), the level and progress start over, the timer runs.
+    void beginCapture(int total);
+    // The timer's look at the buffer, with `written` samples in it: remembers when new audio last
+    // came, and says whether none has for kLearnAudioTimeoutSeconds.
+    bool captureStalled(int written, double now);
     void stopAnalysis();                                  // joins, discards the outcome
     void stopLearn(LearnPhase phase, const juce::String& message);
     void updateLearn(bool waitForAnalysis);

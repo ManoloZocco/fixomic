@@ -499,6 +499,25 @@ std::unique_ptr<VoiceProcessor::Capture> VoiceProcessor::withdrawCapture() {
     return std::move(captureOwner_);
 }
 
+void VoiceProcessor::beginCapture(int total) {
+    withdrawCapture().reset(); // a buffer still owned is never replaced under the audio thread
+    captureOwner_ = std::make_unique<Capture>(total); // allocated here, not on the audio thread
+    learnLevelDb_.store(-200.0f, std::memory_order_relaxed);
+    learnLastWritten_ = 0;
+    learnLastProgress_ = clock_();
+    capture_.store(captureOwner_.get());
+    learnTimer_.startTimer(kLearnTimerMs);
+}
+
+bool VoiceProcessor::captureStalled(int written, double now) {
+    if (written != learnLastWritten_) {
+        learnLastWritten_ = written;
+        learnLastProgress_ = now;
+        return false;
+    }
+    return now - learnLastProgress_ >= kLearnAudioTimeoutSeconds;
+}
+
 void VoiceProcessor::stopAnalysis() {
     if (analysis_ == nullptr) return;
     if (analysis_->thread.joinable()) analysis_->thread.join();
@@ -534,14 +553,9 @@ void VoiceProcessor::startLearn() {
     learnSilenceSamples_ = std::max(1, static_cast<int>(std::lround(learnSilenceSeconds_ * learnSampleRate_)));
     const int total = learnSilenceSamples_ + std::max(1, static_cast<int>(std::lround(learnSpeechSeconds_ * learnSampleRate_)));
 
-    captureOwner_ = std::make_unique<Capture>(total);
-    learnLevelDb_.store(-200.0f, std::memory_order_relaxed);
-    learnLastWritten_ = 0;
-    learnLastProgress_ = clock_();
     learn_ = LearnStatus{};
     learn_.phase = LearnPhase::waitingForAudio;
-    capture_.store(captureOwner_.get());
-    learnTimer_.startTimer(kLearnTimerMs);
+    beginCapture(total);
 }
 
 void VoiceProcessor::cancelLearn() {
@@ -616,10 +630,7 @@ void VoiceProcessor::updateLearn(bool waitForAnalysis) {
     if (captureOwner_ != nullptr) {
         const double now = clock_();
         const int written = captureOwner_->written.load(std::memory_order_acquire);
-        if (written != learnLastWritten_) {
-            learnLastWritten_ = written;
-            learnLastProgress_ = now;
-        } else if (now - learnLastProgress_ >= kLearnAudioTimeoutSeconds) {
+        if (captureStalled(written, now)) {
             // No audio since the start, or the audio stopped (bypass, engine stopped, device gone).
             stopLearn(LearnPhase::failed, learnNoAudioMessage(noAudioReason_));
             return;
@@ -729,21 +740,15 @@ bool goesOverDigitalSilence(const float* samples, int n) noexcept {
 
 void VoiceProcessor::startRecording() {
     if (isLearning()) return; // Learn holds the capture: one at a time
-    cancelRecording();        // one already running starts over (this frees its buffer first)
-    jassert(captureOwner_ == nullptr); // a buffer still owned here would be freed under the audio thread
+    cancelRecording();        // one already running starts over
     noAudioReason_.clear();   // the app tells this recording's own
 
     recordSampleRate_ = sampleRate_.load();
     const int total = std::max(1, static_cast<int>(std::lround(recordMaxSeconds_ * recordSampleRate_)));
 
-    captureOwner_ = std::make_unique<Capture>(total); // allocated here, not on the audio thread
-    learnLevelDb_.store(-200.0f, std::memory_order_relaxed);
-    learnLastWritten_ = 0;
-    learnLastProgress_ = clock_();
     record_ = RecordStatus{};
     record_.phase = RecordPhase::waitingForAudio;
-    capture_.store(captureOwner_.get());
-    learnTimer_.startTimer(kLearnTimerMs);
+    beginCapture(total);
 }
 
 void VoiceProcessor::stopRecording() {
@@ -787,10 +792,7 @@ void VoiceProcessor::updateRecording() {
         finishRecording(false); // full: kMaxRecordingSeconds
         return;
     }
-    if (written != learnLastWritten_) {
-        learnLastWritten_ = written;
-        learnLastProgress_ = now;
-    } else if (now - learnLastProgress_ >= kLearnAudioTimeoutSeconds) {
+    if (captureStalled(written, now)) {
         finishRecording(true); // no audio since the start, or the audio stopped
         return;
     }
