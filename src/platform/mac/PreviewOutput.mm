@@ -12,10 +12,6 @@
 
 namespace fixomic::mac {
 
-namespace {
-constexpr int kFadeInSamples = 480; // 10 ms at 48 kHz, as voice::PreviewPlayer::kFadeSamples
-}
-
 // Everything one start() creates. The render block reads it through a raw pointer: the Session owns the
 // engine, so the block cannot run once the Session is gone (stop() has silenced it before that). A
 // notification block already queued when stop() runs finds the weak_ptr expired, or `alive` false.
@@ -31,10 +27,9 @@ struct PreviewOutput::Session {
     std::atomic<bool> active{false};
     std::atomic<int> inFlight{0};
 
-    // The fade-in after a restart on a new output: how far into the ramp the next buffer is. The main
-    // thread arms it (stores 0) while the engine is stopped, so no render can run; the render thread
-    // then advances it. At kFadeInSamples (the resting value) the render leaves the signal alone.
-    std::atomic<int> fadeInPosition{kFadeInSamples};
+    // The fade-in when the timeline of the render calls jumps (output moved, engine restarted): render
+    // thread only, so plain members. A Session is made per start(), so it begins resting.
+    voice::RenderFadeIn fadeIn;
 
     std::atomic<bool> running{false}; // true from a successful start() until the output stops
     bool alive = true;                // main thread only
@@ -91,7 +86,6 @@ bool PreviewOutput::isRunning() const
 bool PreviewOutput::start(double sampleRate, Render render)
 {
     stop();
-    fadeInsArmed_ = 0;
     if (!(sampleRate > 0.0) || !render)
         return false;
 
@@ -106,7 +100,7 @@ bool PreviewOutput::start(double sampleRate, Render render)
     session->engine = [[AVAudioEngine alloc] init];
     session->source = [[AVAudioSourceNode alloc]
         initWithFormat:format
-           renderBlock:^OSStatus(BOOL* isSilence, const AudioTimeStamp*, AVAudioFrameCount frameCount,
+           renderBlock:^OSStatus(BOOL* isSilence, const AudioTimeStamp* timestamp, AVAudioFrameCount frameCount,
                                  AudioBufferList* outputData) {
              if (outputData->mNumberBuffers == 0)
                  return noErr;
@@ -119,10 +113,9 @@ bool PreviewOutput::start(double sampleRate, Render render)
              if (raw->active.load()) {
                  auto* mono = static_cast<float*>(buffer.mData);
                  raw->render(mono, static_cast<int>(frameCount));
-                 const int fadePosition = raw->fadeInPosition.load();
-                 if (fadePosition < kFadeInSamples)
-                     raw->fadeInPosition.store(
-                         voice::applyFadeIn(mono, static_cast<int>(frameCount), fadePosition, kFadeInSamples));
+                 const bool timeValid = timestamp != nullptr && (timestamp->mFlags & kAudioTimeStampSampleTimeValid) != 0;
+                 raw->fadeIn.process(mono, static_cast<int>(frameCount),
+                                     timeValid ? timestamp->mSampleTime : 0.0, timeValid);
              } else {
                  std::memset(buffer.mData, 0, bytes);
                  *isSilence = YES;
@@ -186,14 +179,9 @@ void PreviewOutput::handleConfigurationChange(const std::shared_ptr<Session>& se
     if (!session->restartFails) {
         NSError* error = nil;
         [session->engine prepare];
-        // The engine is stopped, so no render runs: the ramp can be armed before it starts. The position
-        // is kept (the player goes on where it was), so the first samples on the new output ramp up from 0.
-        session->fadeInPosition.store(0);
-        if ([session->engine startAndReturnError:&error]) {
-            ++fadeInsArmed_;
+        // The restarted engine's timeline jumps, which the render block turns into a fade-in.
+        if ([session->engine startAndReturnError:&error])
             return;
-        }
-        session->fadeInPosition.store(kFadeInSamples);   // not started: nothing to ramp
     }
 
     // It cannot play on the new output: stop for good, then say so, once. onStopped may destroy this.
@@ -202,11 +190,6 @@ void PreviewOutput::handleConfigurationChange(const std::shared_ptr<Session>& se
     auto callback = onStopped;
     if (callback)
         callback();
-}
-
-int PreviewOutput::fadeInsArmedForTesting() const
-{
-    return fadeInsArmed_;
 }
 
 void PreviewOutput::simulateOutputChangeForTesting(bool engineStopped, bool restartFails)

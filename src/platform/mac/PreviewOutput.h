@@ -13,9 +13,11 @@ namespace fixomic::mac {
 // speakers) and only while the preview runs.
 //
 // When the output changes (headphones plugged or unplugged, another default output) it restarts on the
-// new one, fading in over the first 10 ms it delivers there (the playback position is not reset, so
-// it resumes mid-speech and a jump from silence to the signal's level would click); if it cannot, it
-// stops and calls onStopped once, on the main queue.
+// new one; if it cannot, it stops and calls onStopped once, on the main queue.
+//
+// Whenever the timeline of the render calls jumps (the default output moved to another device, which the
+// engine often follows without a notification, or the engine restarted) the first 10 ms it delivers are
+// faded in from 0: the playback position is not reset, so it resumes mid-speech and would click.
 //
 // Message thread only (start, stop, isRunning, destruction). The Render runs on a Core Audio thread;
 // stop() and the destructor wait for a call in flight to return.
@@ -36,15 +38,11 @@ public:
     // that restart is made to fail.
     void simulateOutputChangeForTesting(bool engineStopped, bool restartFails);
 
-    // For tests: how many times a restart on a new output has armed the fade-in (0 after a start; it survives a stop, so a failed restart can be checked).
-    int fadeInsArmedForTesting() const;
-
 private:
     struct Session;
     void handleConfigurationChange(const std::shared_ptr<Session>& session);
 
     std::shared_ptr<Session> session_;
-    int fadeInsArmed_ = 0; // main thread only; reset by start()
 };
 
 } // namespace fixomic::mac

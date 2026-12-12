@@ -4,6 +4,7 @@
 #include <atomic>
 #include <memory>
 
+#include "voice/FadeIn.h"
 #include "voice/VoiceCore.h"
 #include "voice/VoiceProcessor.h"
 
@@ -38,7 +39,7 @@ enum class PreviewVersion { original, voice };
 // new start() on a stopped player replaces it, on the message thread.
 class PreviewPlayer {
 public:
-    static constexpr int kFadeSamples = 480;        // 10 ms at 48 kHz
+    static constexpr int kFadeSamples = kPreviewFadeSamples; // 10 ms at 48 kHz
     static constexpr int kStartSilenceSamples = 960; // 20 ms at 48 kHz
 
     // Reads processor.currentSettings() and nothing else of it; the processor must outlive the player.

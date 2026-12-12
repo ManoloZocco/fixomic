@@ -585,36 +585,69 @@ TEST_CASE("applyFadeIn carries the ramp across buffers and leaves the rest alone
     REQUIRE(half[0] == 0.25f);
 }
 
-TEST_CASE("PreviewOutput arms a fade-in after restarting on a new output, not after a failed restart",
-          "[mac][preview]")
+TEST_CASE("TimelineJumpDetector flags a jump of the sample time, forward or backward", "[preview][fade]")
 {
-    {
-        std::atomic<int> calls{0};
-        mac::PreviewOutput output;
-        REQUIRE(output.start(48000.0, [&](float* mono, int n) { writeSilence(mono, n); ++calls; }));
-        pumpMainQueue(1.0, [&] { return calls.load() > 0; });
-        REQUIRE(output.fadeInsArmedForTesting() == 0);   // the start itself is unchanged
+    voice::TimelineJumpDetector detector;
+    REQUIRE_FALSE(detector.advance(1000.0, true, 512));   // the first call has nothing to compare with
+    REQUIRE_FALSE(detector.advance(1512.0, true, 512));   // continuous
+    REQUIRE_FALSE(detector.advance(2024.0, true, 480));
+    REQUIRE_FALSE(detector.advance(2504.4, true, 480));   // within half a frame of 2504
+    REQUIRE(detector.advance(30000.0, true, 480));        // forward jump (the new device's clock)
+    REQUIRE_FALSE(detector.advance(30480.0, true, 480));  // continuous again after it
+    REQUIRE(detector.advance(2820.0, true, 480));         // backward jump
+    REQUIRE_FALSE(detector.advance(3300.0, true, 480));
+    REQUIRE(detector.advance(3300.0 + 481.0, true, 480)); // one frame off is a jump
+}
 
-        output.simulateOutputChangeForTesting(true, false);
-        const int whileStopped = calls.load();
-        pumpMainQueue(2.0, [&] { return output.fadeInsArmedForTesting() > 0; });
-        REQUIRE(output.fadeInsArmedForTesting() == 1);
-        pumpMainQueue(2.0, [&] { return calls.load() > whileStopped; });
-        REQUIRE(output.isRunning());
-        output.stop();
+TEST_CASE("TimelineJumpDetector ignores a timestamp without a valid sample time", "[preview][fade]")
+{
+    voice::TimelineJumpDetector detector;
+    REQUIRE_FALSE(detector.advance(0.0, false, 512));     // nothing known yet, and nothing learned
+    REQUIRE_FALSE(detector.advance(5000.0, true, 512));   // so this is the first valid call
+    REQUIRE_FALSE(detector.advance(99999.0, false, 512)); // invalid: no verdict, expectation unchanged
+    REQUIRE_FALSE(detector.advance(5512.0, true, 512));   // still continuous with the last valid one
+}
+
+TEST_CASE("RenderFadeIn ramps the first buffer after a jump from 0 to full level", "[preview][fade]")
+{
+    voice::RenderFadeIn fade;
+    constexpr int kBuffer = 256;
+    std::vector<float> signal(kBuffer, 1.0f);
+
+    // Start and continuous playback: untouched, however long.
+    double time = 100.0;
+    for (int i = 0; i < 4; ++i) {
+        std::fill(signal.begin(), signal.end(), 1.0f);
+        fade.process(signal.data(), kBuffer, time, true);
+        REQUIRE(signal == std::vector<float>(kBuffer, 1.0f));
+        time += kBuffer;
     }
-    {
-        std::atomic<int> calls{0};
-        int stopped = 0;
-        mac::PreviewOutput output;
-        output.onStopped = [&] { ++stopped; };
-        REQUIRE(output.start(48000.0, [&](float* mono, int n) { writeSilence(mono, n); ++calls; }));
-        pumpMainQueue(1.0, [&] { return calls.load() > 0; });
-        output.simulateOutputChangeForTesting(true, true);
-        pumpMainQueue(2.0, [&] { return stopped > 0; });
-        REQUIRE(stopped == 1);
-        REQUIRE(output.fadeInsArmedForTesting() == 0);
+
+    // The output moves: the timeline jumps and the signal comes back at full level, ramped over
+    // 480 frames that span two buffers (256 + 224) and then a third that is left alone.
+    time = 20402.0;
+    std::vector<float> heard;
+    for (int i = 0; i < 3; ++i) {
+        std::fill(signal.begin(), signal.end(), 1.0f);
+        fade.process(signal.data(), kBuffer, time, true);
+        heard.insert(heard.end(), signal.begin(), signal.end());
+        time += kBuffer;
     }
+    REQUIRE(heard[0] == 0.0f);
+    REQUIRE(heard[240] == 0.5f);
+    REQUIRE(heard[479] == Catch::Approx(479.0f / 480.0f));
+    REQUIRE(heard[480] == 1.0f);
+    REQUIRE(heard[767] == 1.0f);
+    for (int i = 1; i < 480; ++i)
+        REQUIRE(heard[static_cast<size_t>(i)] > heard[static_cast<size_t>(i) - 1]);   // a monotone ramp
+
+    // A jump in the middle of a ramp restarts it from 0; a timestamp without a valid time never does.
+    std::fill(signal.begin(), signal.end(), 1.0f);
+    fade.process(signal.data(), kBuffer, 1.0, true);
+    REQUIRE(signal[0] == 0.0f);
+    std::fill(signal.begin(), signal.end(), 1.0f);
+    fade.process(signal.data(), kBuffer, 0.0, false);
+    REQUIRE(signal[0] == Catch::Approx(256.0f / 480.0f));   // went on where it was
 }
 
 TEST_CASE("PreviewOutput can be destroyed while a configuration change is queued", "[mac][preview]")
