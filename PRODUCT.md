@@ -35,7 +35,7 @@ configured once, then it starts at login and just works.
 
 Replaces "open Reaper, add a gate and Nectar, route through BlackHole": one small menu-bar app,
 its own HAL driver, real echo cancellation instead of a gate, processing only while some app reads
-fixomic Mic (no orange mic dot otherwise).
+fixomic Mic (no orange mic dot otherwise, except while Voce learns or records).
 
 ## Operating Context
 
@@ -56,8 +56,10 @@ fixomic Mic (no orange mic dot otherwise).
   always visible (buffer + AEC + plugin-reported latency): ≤ 16 ms with AEC, ≤ 5 ms without.
 - Echo-removed indicator comes from the AEC's ERLE estimate; nothing to show until it measured.
 - One chain only; the chain itself has no saved presets. fixomic Voce, the built-in voice plugin
-  (gate, EQ, compressor, de-esser, peak protection), has four goal presets and a one-shot «Impara»
-  that tunes it to the microphone. No recording, timeline, tracks, mixer, MIDI.
+  (gate, EQ, compressor, de-esser, peak protection), has four goal presets, a one-shot «Impara» that
+  tunes it to the microphone, and «Prova la tua voce»: a recording of up to 30 s, kept only in memory
+  and never saved, replayed on the Mac's output as the original or through Voce, looping, while
+  fixomic Mic is silent. No timeline, tracks, mixer, MIDI.
 - UI language: Italian. Code and comments: English.
 - Status texts are decided in the plan (e.g. Idle "In attesa — nessuna app usa fixomic Mic",
   Running "Attivo", bypass "Bypass — audio non elaborato").

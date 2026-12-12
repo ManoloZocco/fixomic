@@ -18,7 +18,7 @@ scritti come li mostra l'app.
 - [Scegliere fixomic Mic nelle app](#scegliere-fixomic-mic-nelle-app): Discord, Zoom, Teams, Meet, OBS, FaceTime
 - [Il pannello](#il-pannello)
 - [I plugin](#i-plugin)
-- [fixomic Voce](#fixomic-voce): il plugin incluso, con quattro obiettivi e «Impara la mia voce»
+- [fixomic Voce](#fixomic-voce): il plugin incluso, con quattro obiettivi, «Impara la mia voce» e «Prova la tua voce»
 - [Impostazioni](#impostazioni)
 - [Il menu dell'icona](#il-menu-dellicona)
 - [Come funziona](#come-funziona)
@@ -254,6 +254,7 @@ In alto c'è una frase che dice cosa sta facendo fixomic.
 | *In attesa — nessuna app usa fixomic Mic* | Nessuna app sta usando fixomic Mic, e fixomic non apre il microfono. È lo stato normale fuori dalle chiamate. |
 | *Avvio…* | Un'app ha iniziato a usare fixomic Mic e fixomic sta aprendo il microfono. |
 | *Attivo* | La tua voce passa da fixomic e arriva alle app. |
+| *fixomic Mic in silenzio: stai riascoltando la tua voce* | Stai riascoltando «Prova la tua voce» (vedi [fixomic Voce](#fixomic-voce)): finché suona, le app ricevono silenzio. Quando il riascolto si ferma, torna lo stato normale. |
 | *Bypass — audio non elaborato* | Il bypass globale è acceso: le app ricevono il microfono così com'è. |
 | *In attesa del permesso per il microfono*, *In attesa del permesso per l'audio di sistema* | macOS aspetta la tua risposta a una richiesta di permesso. |
 | *Microfono non collegato — fixomic Mic è in silenzio* | Il microfono scelto è scollegato. Quando torna, fixomic riparte da solo. |
@@ -587,6 +588,53 @@ Ripeti «Impara» quando:
 
 Il suggerimento compare anche passando il puntatore sul pulsante: *Ripetilo se cambi microfono o se
 metti altri plugin prima di fixomic Voce.*
+
+### Prova la tua voce
+
+«Impara» tara le soglie su una lettura, ma per sentire come suona davvero c'è **Prova la tua voce**,
+nella stessa finestra, sotto «Impara la mia voce». Registri una frase qualsiasi, senza testo da
+leggere, fino a 30 secondi, e la riascolti in loop mentre regoli i moduli: ogni cambiamento si sente
+subito sulla registrazione, senza doverla rifare.
+
+- **Registra** avvia la registrazione. Mentre registra compaiono **Stop**, il tempo (*0:07 / 0:30*) e
+  il livello del microfono, e a 30 secondi si ferma da sola. Una registrazione di meno di un secondo
+  non si tiene: fixomic dice *Registrazione troppo breve: almeno 1 secondo*.
+- Quando è pronta compaiono **Originale** e **Con fixomic Voce**, la barra della posizione con il tempo
+  (*0:04 / 0:10*) e **Nuova registrazione**, che sostituisce quella che c'è.
+
+La registrazione non si salva: resta in memoria e si perde quando chiudi fixomic. Mentre «Impara» ascolta
+non si può registrare, e viceversa.
+
+La registrazione si ripete finché non la fermi. **Originale** è la voce com'era arrivata a fixomic Voce,
+prima delle sue regolazioni (dopo la cancellazione dell'eco e gli eventuali plugin messi prima di Voce).
+**Con fixomic Voce** è la stessa voce con le regolazioni del momento. Premendo l'altro pulsante mentre
+suona si passa dall'uno all'altro nello stesso punto della frase; premendo quello che suona, si ferma.
+Le due versioni non hanno lo stesso volume: **Con fixomic Voce** di solito suona più forte, ed è quello
+che sentono gli altri. Il volume lo regola il Mac.
+
+Alla fine di «Impara la mia voce», sopra **Fatto** e **Annulla**, la riga **Ascolta:** fa sentire la lettura
+di 10 secondi nelle due versioni, con le regolazioni che «Impara» ha appena calcolato. Con **Fatto** o
+**Annulla** la lettura resta come registrazione di «Prova la tua voce», finché non ne fai un'altra.
+
+Mentre suona, **fixomic Mic è in silenzio**: chi è in chiamata non sente la tua voce, né la registrazione.
+La finestra lo dice in rosso accanto ai pulsanti: *Mentre ascolti, chi è in chiamata non ti sente* se
+un'app sta usando fixomic Mic, *Mentre ascolti, fixomic Mic è in silenzio* se nessuna lo usa. Nel pannello
+la riga di stato dice *fixomic Mic in silenzio: stai riascoltando la tua voce*. Quando il riascolto si
+ferma, la voce torna da sola, con una dissolvenza di un decimo di secondo. Puoi registrare anche durante
+una chiamata: chi ti ascolta continua a sentirti; è solo il riascolto a mettere in silenzio fixomic Mic.
+
+Il riascolto si ferma da solo quando chiudi la finestra di fixomic Voce, premi **Registra**, **Nuova
+registrazione** o **Impara la mia voce**, togli fixomic Voce dalla catena, esci da fixomic, oppure quando
+fixomic non è più l'app in primo piano, per esempio quando torni su Discord: così il microfono torna senza
+che tu debba pensarci. Se cambi l'uscita audio del Mac mentre suona (per esempio stacchi le cuffie), il
+riascolto la segue con una dissolvenza breve, oppure si ferma. Con le cuffie il riascolto è più pulito:
+con gli altoparlanti il microfono può riprenderlo.
+
+Se fixomic Voce è disattivato nella catena, o è acceso il **Bypass** globale del pannello, **Registra** e
+**Impara la mia voce** sono spenti, e sotto **Registra** compare il motivo: *Attiva fixomic Voce nella
+catena per registrare*, oppure *Spegni Bypass nel pannello per registrare*. Una registrazione già fatta
+resta riascoltabile: **Con fixomic Voce** suona comunque con le regolazioni, così senti cosa farebbe da
+acceso, e una riga ricorda *fixomic Voce è disattivato: in chiamata non si sente*.
 
 ### In Discord e in Zoom
 

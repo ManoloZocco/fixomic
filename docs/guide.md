@@ -18,7 +18,7 @@ shows them, in italics or bold, followed by a translation in brackets where it h
 - [Choosing fixomic Mic in your apps](#choosing-fixomic-mic-in-your-apps): Discord, Zoom, Teams, Meet, OBS, FaceTime
 - [The panel](#the-panel)
 - [Plugins](#plugins)
-- [fixomic Voce](#fixomic-voce): the included plugin, with four goals and «Impara la mia voce»
+- [fixomic Voce](#fixomic-voce): the included plugin, with four goals, «Impara la mia voce» and «Prova la tua voce»
 - [Settings](#settings)
 - [The icon's menu](#the-icons-menu)
 - [How it works](#how-it-works)
@@ -254,6 +254,7 @@ At the top, a sentence says what fixomic is doing.
 | *In attesa — nessuna app usa fixomic Mic* | No app is using fixomic Mic, and fixomic does not open the microphone. This is the normal state outside calls. |
 | *Avvio…* | An app started using fixomic Mic and fixomic is opening the microphone. |
 | *Attivo* | Your voice goes through fixomic and reaches the apps. |
+| *fixomic Mic in silenzio: stai riascoltando la tua voce* | You are listening back to «Prova la tua voce» (see [fixomic Voce](#fixomic-voce)): while it plays, the apps receive silence. When the playback stops, the usual status comes back. |
 | *Bypass — audio non elaborato* | The global bypass is on: apps receive the microphone as it is. |
 | *In attesa del permesso per il microfono*, *In attesa del permesso per l'audio di sistema* | macOS is waiting for your answer to a permission prompt. |
 | *Microfono non collegato — fixomic Mic è in silenzio* | The chosen microphone is unplugged. When it comes back, fixomic restarts by itself. |
@@ -600,6 +601,60 @@ Repeat «Impara» when:
 The reminder also appears when you hold the pointer over the button: *Ripetilo se cambi microfono o
 se metti altri plugin prima di fixomic Voce.* (repeat it if you change microphone or put other
 plugins before fixomic Voce).
+
+### Prova la tua voce
+
+«Impara» (learn) tunes the thresholds from one reading, but to hear how it really sounds there is
+**Prova la tua voce** (try your voice), in the same window, under «Impara la mia voce». Record any
+sentence, with no text to read, for up to 30 seconds, and play it back on a loop while you adjust the
+modules: every change is heard at once on the recording, without recording it again.
+
+- **Registra** (record) starts the recording. While it records, **Stop**, the time (*0:07 / 0:30*) and
+  the microphone level appear, and at 30 seconds it stops by itself. A recording shorter than one
+  second is not kept: fixomic says *Registrazione troppo breve: almeno 1 secondo* (recording too short:
+  at least 1 second).
+- When it is ready, **Originale** (original) and **Con fixomic Voce** (with fixomic Voce) appear, with
+  the position bar and the time (*0:04 / 0:10*), and **Nuova registrazione** (new recording), which
+  replaces the one there.
+
+The recording is not saved: it stays in memory and is lost when you quit fixomic. While «Impara» is
+listening you cannot record, and the other way round.
+
+The recording loops until you stop it. **Originale** is the voice as it reached fixomic Voce, before
+its adjustments (after the echo cancellation and any plugins placed before Voce). **Con fixomic Voce**
+is the same voice with the adjustments you have now. Pressing the other button while one plays switches
+between them at the same point in the sentence; pressing the one that plays stops it. The two do not
+have the same volume: **Con fixomic Voce** is usually louder, and that is what the others hear. The
+Mac's volume is yours to set.
+
+At the end of «Impara la mia voce», above **Fatto** (done) and **Annulla** (undo), the **Ascolta:**
+(listen) row lets you hear the 10-second reading both ways, with the adjustments «Impara» has just
+worked out. With **Fatto** or **Annulla**, the reading stays as the «Prova la tua voce» recording, until
+you make another one.
+
+While it plays, **fixomic Mic is silent**: whoever is on a call hears nothing of your voice, nor the
+recording. The window says so in red beside the buttons: *Mentre ascolti, chi è in chiamata non ti
+sente* (while you listen, whoever is on the call cannot hear you) if an app is using fixomic Mic, or
+*Mentre ascolti, fixomic Mic è in silenzio* (while you listen, fixomic Mic is silent) if none is. The
+panel's status line says *fixomic Mic in silenzio: stai riascoltando la tua voce* (fixomic Mic is
+silent: you are listening back to your voice). When the playback stops, your voice comes back by
+itself, faded in over a tenth of a second. You can record during a call: whoever is listening keeps
+hearing you. Only the playback silences fixomic Mic.
+
+The playback stops by itself when you close the fixomic Voce window, press **Registra**, **Nuova
+registrazione** or **Impara la mia voce**, remove fixomic Voce from the chain, quit fixomic, or when
+fixomic is no longer the app in front, for example when you go back to Discord: so the microphone comes
+back without you having to think about it. If you change the Mac's output while it plays (for example
+you unplug the headphones), the playback follows the new output with a short fade, or it stops. With
+headphones it is cleaner: with speakers, the microphone can pick the playback up.
+
+If fixomic Voce is off in the chain, or the global **Bypass** of the panel is on, **Registra** and
+**Impara la mia voce** are off, and the reason appears under **Registra**: *Attiva fixomic Voce nella
+catena per registrare* (turn fixomic Voce on in the chain to record), or *Spegni Bypass nel pannello per
+registrare* (turn Bypass off in the panel to record). A recording you already made can still be played:
+**Con fixomic Voce** still applies the adjustments, so you hear what it would do when on, and a line
+says *fixomic Voce è disattivato: in chiamata non si sente* (fixomic Voce is off: on a call it is not
+heard).
 
 ### In Discord and Zoom
 
