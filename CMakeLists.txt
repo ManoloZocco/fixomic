@@ -39,6 +39,7 @@ add_library(fixomic_core STATIC
     src/voice/VoiceSettings.cpp
     src/voice/VoiceAnalysis.cpp
     src/voice/VoiceCore.cpp
+    src/voice/PreviewPlayer.cpp
     src/voice/VoiceProcessor.cpp
     src/voice/VoiceChain.cpp
     src/platform/mac/CoreAudioDevices.mm
@@ -262,6 +263,7 @@ add_executable(fixomic_tests
     tests/VoiceToneTests.cpp
     tests/VoiceSettingsTests.cpp
     tests/VoiceProcessorTests.cpp
+    tests/PreviewPlayerTests.cpp
     tests/VoiceAnalysisTests.cpp
     tests/VoiceChainTests.cpp
     tests/PluginChainTests.cpp
