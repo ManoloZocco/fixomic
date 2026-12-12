@@ -26,8 +26,8 @@ VoiceProcessor* addVoice(PluginChain& chain, int index = -1) {
 } // namespace
 
 // Review Focus 2: the engine is asked to keep the microphone open exactly while some Voce learns, and
-// the request must fall when its slot goes away. AppController turns this function into its
-// learnDemand_ on every tick.
+// the request must fall when its slot goes away. AppController asks the same of a recording through
+// anyVoiceCapturing, which it turns into its captureDemand_ on every tick.
 TEST_CASE("anyVoiceLearning is true while a Voce in the chain learns", "[voice][chain]") {
     juce::ScopedJuceInitialiser_GUI gui;
     PluginChain chain;
@@ -100,6 +100,71 @@ TEST_CASE("anyVoiceLearning over a list answers like the chain's", "[voice][chai
     CHECK(anyVoiceLearning(voices) == anyVoiceLearning(chain));
     second->cancelLearn();
     CHECK_FALSE(anyVoiceLearning(voices));
+}
+
+TEST_CASE("voiceSlots reports each Voce with its bypass", "[voice][chain]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    PluginChain chain;
+    chain.prepare(48000.0, kBlock);
+    CHECK(voiceSlots(chain).empty());
+
+    chain.add(std::make_unique<TestPlugin>("Other"));
+    chain.setBypassed(0, true);   // another plugin's bypass is nobody's business here
+    auto* first = addVoice(chain);
+    chain.add(std::make_unique<TestPlugin>("Another"));
+    auto* second = addVoice(chain);
+    chain.setBypassed(3, true);   // the second Voce
+
+    const auto slots = voiceSlots(chain);
+    REQUIRE(slots.size() == 2);
+    CHECK(slots[0].voice == first);
+    CHECK_FALSE(slots[0].bypassed);
+    CHECK(slots[1].voice == second);
+    CHECK(slots[1].bypassed);
+
+    // The same Voce, in the same order, as voiceProcessors(): the slot list is that list with the bypass.
+    CHECK(voiceProcessors(chain) == std::vector<VoiceProcessor*>{first, second});
+
+    chain.setBypassed(3, false);
+    chain.setBypassed(1, true);
+    const auto changed = voiceSlots(chain);
+    REQUIRE(changed.size() == 2);
+    CHECK(changed[0].bypassed);
+    CHECK_FALSE(changed[1].bypassed);
+}
+
+// The engine is asked to keep the microphone open while some Voce learns or records (a recording is
+// as hungry for audio as Learn). AppController turns this into its captureDemand_ on every tick.
+TEST_CASE("anyVoiceCapturing is true while a Voce learns or records", "[voice][chain]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    PluginChain chain;
+    chain.prepare(48000.0, kBlock);
+    CHECK_FALSE(anyVoiceCapturing(std::vector<VoiceProcessor*>{}));
+
+    addVoice(chain);
+    auto* second = addVoice(chain);
+    auto voices = voiceProcessors(chain);
+    CHECK_FALSE(anyVoiceCapturing(voices));
+
+    SECTION("a Learn") {
+        second->startLearn();
+        CHECK(anyVoiceCapturing(voices));
+        second->cancelLearn();
+        CHECK_FALSE(anyVoiceCapturing(voices));
+    }
+    SECTION("a recording, until it is stopped") {
+        second->startRecording();
+        CHECK(anyVoiceCapturing(voices));
+        CHECK_FALSE(anyVoiceLearning(voices));   // not a Learn: the two questions differ
+        second->stopRecording();
+        CHECK_FALSE(anyVoiceCapturing(voices));
+    }
+    SECTION("a bypassed Voce still counts: it waits for audio that will not come") {
+        second->startRecording();
+        chain.setBypassed(1, true);
+        CHECK(anyVoiceCapturing(voices));
+        second->stopRecording();
+    }
 }
 
 // The microphone fixomic Voce is told about: with no device configured there is no microphone, so

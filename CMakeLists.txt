@@ -290,6 +290,7 @@ add_executable(fixomic_tests
     tests/VoiceEditorTests.cpp
     tests/VoiceBenchmark.cpp
     tests/support/AllocCounter.cpp
+    tests/support/PostAppActivation.mm
 )
 target_include_directories(fixomic_tests PRIVATE tests)
 target_link_libraries(fixomic_tests PRIVATE fixomic_app_lib Catch2::Catch2WithMain)

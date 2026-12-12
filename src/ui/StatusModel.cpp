@@ -59,6 +59,8 @@ StatusPresentation presentStatus(const EngineSnapshot& engine) {
         break;
     }
 
+    if (engine.previewing)
+        return make(StatusKind::Bypass, "fixomic Mic in silenzio: stai riascoltando la tua voce", state);
     if (engine.globalBypass) return make(StatusKind::Bypass, utf8("Bypass \u2014 audio non elaborato"), state);
     switch (state) {
     case EngineState::Running: return make(StatusKind::Active, "Attivo", state);
@@ -74,9 +76,17 @@ StatusPresentation presentStatus(const EngineSnapshot& engine) {
 }
 
 juce::String voiceNoAudioReason(const EngineSnapshot& engine) {
-    const auto status = presentStatus(engine);
+    auto withoutPreview = engine;   // the preview is no reason for missing audio, and says nothing of the engine
+    withoutPreview.previewing = false;
+    const auto status = presentStatus(withoutPreview);
     const bool prompt = status.kind == StatusKind::Waiting && engine.state == EngineState::Error;
     if (status.kind == StatusKind::Problem || status.kind == StatusKind::Bypass || prompt) return status.text;
+    return {};
+}
+
+juce::String voiceInactiveReason(bool slotBypassed, bool globalBypass) {
+    if (globalBypass) return "Spegni Bypass nel pannello per registrare";
+    if (slotBypassed) return "Attiva fixomic Voce nella catena per registrare";
     return {};
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/PreviewController.h"
 #include "core/ClipWatch.h"
 #include "core/Config.h"
 #include "core/ConfigStore.h"
@@ -8,6 +9,7 @@
 #include "dsp/PluginChain.h"
 #include "dsp/ProcessingGraph.h"
 #include "engine/EngineController.h"
+#include "platform/mac/AppActivation.h"
 #include "platform/mac/CoreAudioDevices.h"
 #include "platform/mac/DemandMonitor.h"
 #include "platform/mac/MacEngineBackend.h"
@@ -19,12 +21,14 @@
 #include <juce_events/juce_events.h>
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
 namespace fixomic {
 
 namespace voice {
+class PreviewSink;
 class VoiceProcessor;
 }
 namespace ui {
@@ -53,9 +57,19 @@ struct EngineSnapshot;
 // EngineController::tick(), PluginChain::collectGarbage() and the debounced config save, and
 // notifies when the AEC starts or stops processing (it changes latency()). The same timer tells
 // every fixomic Voce which microphone is configured (and its input volume), and asks the engine to
-// keep the microphone open while one of them learns ("Impara"), as if something read fixomic Mic;
-// a Voce that learns is also told why no audio can reach it (ui::voiceNoAudioReason of the engine's
-// state, "" when nothing in the engine stops it), which its Learn says if it gives up waiting.
+// keep the microphone open while one of them learns ("Impara") or records ("Prova la tua voce"), as
+// if something read fixomic Mic; a Voce that learns or records is also told why no audio can reach
+// it (ui::voiceNoAudioReason of the engine's state, "" when nothing in the engine stops it), which it
+// says if it gives up waiting. Every Voce is told, too, why its window cannot record: its slot is
+// bypassed, or the panel's Bypass is on (ui::voiceInactiveReason).
+//
+// "Prova la tua voce": the controller owns the PreviewController, which plays a Voce's recording on the
+// Mac's output (mac::PreviewOutput) and registers it with voice::setPreview() for the editor. While it
+// plays fixomic Mic is silent (ProcessingGraph::setPreviewMute) and the backend does not mistake
+// fixomic's own sound for a silent system audio tap (MacEngineBackend::setOwnPlaybackActive); the panel
+// says so (EngineSnapshot::previewing). It stops when a Voce starts to capture, when fixomic leaves
+// the foreground, when the playing Voce's window is closed, and before that Voce is removed or the
+// controller goes. Closing the window of a Voce that records ends the recording (what it had is kept).
 //
 // Config: config() is the single source of truth, also for the engine backend. It is saved 1 s
 // after the last change (settings, chain structure, bypass, plugin state, an editor closed; at most
@@ -86,6 +100,8 @@ public:
         juce::File pluginCacheFile = PluginCatalog::defaultCacheLocation();
         PluginCatalog::Options catalog;   // scan worker and locations (tests point them elsewhere)
         PluginFactory restoreFactory;     // tests: loads the saved chain instead of the catalog's formats
+        // tests: the output the preview plays on, instead of the Mac's (a sink that plays nothing)
+        std::function<std::unique_ptr<voice::PreviewSink>()> previewSink;
     };
 
     AppController();
@@ -109,8 +125,12 @@ public:
     // it, and the prompt may not have been shown) and without a warning.
     std::optional<mac::PrivacyPane> lastWarningPane() const;
     // The engine as the status line presents it (ui::presentStatus): state, pending prompt, last
-    // error, global bypass, whether a microphone is chosen.
+    // error, global bypass, whether a microphone is chosen, whether the preview of the user's voice
+    // keeps fixomic Mic silent.
     ui::EngineSnapshot engineSnapshot() const;
+    // Whether the engine is asked to keep the microphone open: something reads fixomic Mic, or a
+    // fixomic Voce learns or records (as of the last tick).
+    bool engineDemand() const;
 
     // ---- config ------------------------------------------------------------------------------
     const Config& config() const;
@@ -233,9 +253,10 @@ private:
     // takes the list voice::voiceProcessors() returned (the timer's one pass over the chain).
     void updateVoiceMicrophones();
     void updateVoiceMicrophones(const std::vector<voice::VoiceProcessor*>& voices);
-    // The engine's demand: something reads fixomic Mic, or a fixomic Voce is learning (it needs the
-    // microphone open before anything else does).
+    // The engine's demand: something reads fixomic Mic, or a fixomic Voce learns or records (it needs
+    // the microphone open before anything else does).
     void updateDemand();
+    PreviewController::Hooks previewHooks();
 
     ConfigStore store_;
     bool onboardingFlagStored_ = false;   // declared before config_: set while config_ loads
@@ -248,8 +269,11 @@ private:
     ProcessingGraph graph_;
     mac::MacEngineBackend backend_;
     EngineController engine_;
-    bool appDemand_ = false;     // declared before demand_, whose callback stores it
-    bool learnDemand_ = false;   // some fixomic Voce is learning
+    bool appDemand_ = false;       // declared before demand_, whose callback stores it
+    bool captureDemand_ = false;   // some fixomic Voce is learning or recording
+    // After chain_ (and after graph_ and backend_, which its silence reaches): it is destroyed before
+    // the plugins its player reads. Stopped, and taken off voice::setPreview(), first of all by ~AppController.
+    PreviewController preview_;
     mac::DemandMonitor demand_;
     mac::WakeObserver wake_;
     mac::PropertyWatcher devicesWatcher_;
@@ -270,6 +294,10 @@ private:
     juce::String lastSaveError_;
     double firstUnsavedChange_ = -1.0;   // ms; -1 = nothing to save
     double lastChange_ = 0.0;
+
+    // fixomic leaving the foreground ends the preview. Last: destroyed first, so it never calls a
+    // preview_ that is gone.
+    mac::AppActivationObserver activation_;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE(AppController)
 };

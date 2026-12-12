@@ -84,6 +84,7 @@ public:
     EngineState state() const;
     juce::String lastError() const;
     bool ioOpen() const;
+    bool demand() const { return demand_; }   // as last given to onDemandChanged()
 
     std::function<void(EngineState)> onStateChanged;
 

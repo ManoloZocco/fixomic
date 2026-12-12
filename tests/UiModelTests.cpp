@@ -138,6 +138,66 @@ TEST_CASE("voiceNoAudioReason says why no audio reaches fixomic Voce, in the sta
         REQUIRE(voiceNoAudioReason(engine(state)).isEmpty());
 }
 
+// The window of fixomic Voce says why it cannot record; the app computes it from the slot and the
+// panel's Bypass on every tick (spec: the global Bypass is named first, it is what the user sees first).
+TEST_CASE("voiceInactiveReason names the global bypass first", "[ui][voice]") {
+    REQUIRE(voiceInactiveReason(false, false).isEmpty());
+    REQUIRE(voiceInactiveReason(true, false) == "Attiva fixomic Voce nella catena per registrare");
+    REQUIRE(voiceInactiveReason(true, true) == "Spegni Bypass nel pannello per registrare");
+    REQUIRE(voiceInactiveReason(false, true) == "Spegni Bypass nel pannello per registrare");
+}
+
+// While the voice plays on the Mac's output fixomic Mic is silent, and the panel says so.
+TEST_CASE("The panel says fixomic Mic is silent while the voice plays", "[ui][voice]") {
+    const auto text = utf8("fixomic Mic in silenzio: stai riascoltando la tua voce");
+    for (auto state : {EngineState::Idle, EngineState::Starting, EngineState::Running}) {
+        auto s = engine(state);
+        s.previewing = true;
+        const auto shown = presentStatus(s);
+        REQUIRE(shown.kind == StatusKind::Bypass);
+        REQUIRE(shown.text == text);
+        REQUIRE(shown.state == state);
+        s.previewing = false;
+        REQUIRE(presentStatus(s).text != text);
+    }
+
+    SECTION("a problem still wins") {
+        for (auto state : {EngineState::MicMissing, EngineState::DriverMissing, EngineState::UnsupportedSampleRate,
+                           EngineState::Error}) {
+            auto s = engine(state);
+            s.previewing = true;
+            auto quiet = s;
+            quiet.previewing = false;
+            REQUIRE(presentStatus(s) == presentStatus(quiet));
+            REQUIRE(presentStatus(s).kind == StatusKind::Problem);
+        }
+    }
+    SECTION("a pending permission prompt still wins") {
+        auto s = engine(EngineState::Error);
+        s.pendingPermission = PendingPermission::Microphone;
+        s.previewing = true;
+        REQUIRE(presentStatus(s).kind == StatusKind::Waiting);
+        REQUIRE(presentStatus(s).text == "In attesa del permesso per il microfono");
+    }
+    SECTION("it beats the global bypass") {
+        auto s = engine(EngineState::Running);
+        s.globalBypass = true;
+        s.previewing = true;
+        REQUIRE(presentStatus(s).text == text);
+        s.previewing = false;
+        REQUIRE(presentStatus(s).text == utf8("Bypass — audio non elaborato"));
+    }
+    SECTION("it is not a reason for a Voce that cannot get audio: Learn and recording are not told it") {
+        auto s = engine(EngineState::Running);
+        s.previewing = true;
+        REQUIRE(voiceNoAudioReason(s).isEmpty());
+        s.globalBypass = true;
+        REQUIRE(voiceNoAudioReason(s) == utf8("Bypass — audio non elaborato"));
+        s.state = EngineState::MicMissing;
+        REQUIRE(voiceNoAudioReason(s) == presentStatus(engine(EngineState::MicMissing)).text);
+    }
+}
+
 // ---- StatusModel: DriverMissing hold ----------------------------------------------------------
 
 TEST_CASE("StatusModel shows DriverMissing only after it lasted the hold time", "[ui]") {

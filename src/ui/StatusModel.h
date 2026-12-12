@@ -24,6 +24,8 @@ struct EngineSnapshot {
     juce::String lastError;
     bool globalBypass = false;
     bool micSelected = false;   // config().inputDeviceUid is not empty
+    // The user's recording plays on the Mac's output ("Prova la tua voce") and fixomic Mic is silent for it.
+    bool previewing = false;
 };
 
 struct StatusPresentation {
@@ -35,15 +37,22 @@ struct StatusPresentation {
 
 // The state -> presentation mapping (no DriverMissing hold). Precedence: a problem state
 // (MicMissing, DriverMissing, UnsupportedSampleRate, Error not caused by a pending permission
-// prompt), then a pending permission prompt (waiting), then global bypass, then Running (active)
-// or Idle / Starting (waiting).
+// prompt), then a pending permission prompt (waiting), then the preview of the user's voice, which
+// keeps fixomic Mic silent (shown as Bypass: nothing reaches the apps), then global bypass, then
+// Running (active) or Idle / Starting (waiting).
 StatusPresentation presentStatus(const EngineSnapshot&);
 
-// Why no audio can reach fixomic Voce in this engine state, for «Impara» when it gives up waiting
-// (VoiceProcessor::setNoAudioReason): presentStatus()'s text for a problem, a pending permission
-// prompt or global bypass; "" while the engine is starting, idle or running (nothing in the engine
-// stops the audio then: the cause is elsewhere, such as the Voce slot in bypass).
+// Why no audio can reach fixomic Voce in this engine state, for «Impara» and the recording when they
+// give up waiting (VoiceProcessor::setNoAudioReason): presentStatus()'s text for a problem, a pending
+// permission prompt or global bypass; "" while the engine is starting, idle or running (nothing in the
+// engine stops the audio then: the cause is elsewhere, such as the Voce slot in bypass). The preview
+// is no reason: it plays only while nothing captures.
 juce::String voiceNoAudioReason(const EngineSnapshot&);
+
+// Why fixomic Voce gets no audio from the chain, in the words its window says instead of offering to
+// record (VoiceProcessor::setInactiveReason): the panel's Bypass first (it is what the user sees
+// first, and it silences every slot), then the slot being bypassed; "" while it gets audio.
+juce::String voiceInactiveReason(bool slotBypassed, bool globalBypass);
 
 // presentStatus() with the DriverMissing hold: during a Core Audio restart the engine reports
 // DriverMissing for 15 ms - 0.34 s before reopening, so DriverMissing is shown only once it has
