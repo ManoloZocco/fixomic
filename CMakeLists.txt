@@ -39,6 +39,7 @@ add_library(fixomic_core STATIC
     src/voice/VoiceSettings.cpp
     src/voice/VoiceAnalysis.cpp
     src/voice/VoiceCore.cpp
+    src/voice/Preview.cpp
     src/voice/PreviewPlayer.cpp
     src/voice/VoiceProcessor.cpp
     src/voice/VoiceChain.cpp
@@ -142,6 +143,7 @@ target_compile_definitions(fixomic_core PUBLIC
 # components too. Depends on fixomic_core, never the other way round.
 add_library(fixomic_app_lib STATIC
     src/app/AppController.cpp
+    src/app/PreviewController.cpp
     src/ui/ChainList.cpp
     src/ui/MainPanel.cpp
     src/ui/Onboarding.cpp
@@ -266,6 +268,7 @@ add_executable(fixomic_tests
     tests/VoiceSettingsTests.cpp
     tests/VoiceProcessorTests.cpp
     tests/PreviewPlayerTests.cpp
+    tests/PreviewControllerTests.cpp
     tests/VoiceAnalysisTests.cpp
     tests/VoiceChainTests.cpp
     tests/PluginChainTests.cpp
