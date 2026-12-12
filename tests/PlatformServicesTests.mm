@@ -458,7 +458,16 @@ TEST_CASE("PreviewOutput refuses bad arguments and restarts on a second start", 
     REQUIRE(first.load() == firstAtRestart);   // the first render is gone for good
 }
 
-TEST_CASE("PreviewOutput survives a configuration change", "[mac][preview]")
+namespace {
+
+void writeSilence(float* mono, int n)
+{
+    std::memset(mono, 0, static_cast<size_t>(n) * sizeof(float));
+}
+
+} // namespace
+
+TEST_CASE("PreviewOutput restarts on the new output after a configuration change", "[mac][preview]")
 {
     std::atomic<int> calls{0};
     int stopped = 0;
@@ -466,37 +475,69 @@ TEST_CASE("PreviewOutput survives a configuration change", "[mac][preview]")
     output.onStopped = [&] { ++stopped; };
 
     REQUIRE(output.start(48000.0, [&](float* mono, int n) {
-        std::memset(mono, 0, static_cast<size_t>(n) * sizeof(float));
+        writeSilence(mono, n);
         ++calls;
     }));
     pumpMainQueue(1.0, [&] { return calls.load() > 0; });
     REQUIRE(calls.load() > 0);
 
-    output.postConfigurationChangeForTesting();
-    pumpMainQueue(0.5, [&] { return stopped > 0; });
+    // The engine is stopped, as the system leaves it, and the change is posted from another thread.
+    output.simulateOutputChangeForTesting(true, false);
+    const int whileStopped = calls.load();
+    pumpMainQueue(2.0, [&] { return calls.load() > whileStopped || stopped > 0; });
 
-    if (stopped == 0) {
-        // Restarted (or left alone): still running and still rendering.
-        REQUIRE(output.isRunning());
-        const int before = calls.load();
-        pumpMainQueue(1.0, [&] { return calls.load() > before; });
-        REQUIRE(calls.load() > before);
-    } else {
-        // Could not restart: stopped, told once, and silent.
-        REQUIRE(stopped == 1);
-        REQUIRE_FALSE(output.isRunning());
-        const int atStop = calls.load();
-        pumpMainQueue(0.2, [] { return false; });
-        REQUIRE(calls.load() == atStop);
-    }
-    REQUIRE(stopped <= 1);
+    REQUIRE(stopped == 0);
+    REQUIRE(output.isRunning());
+    REQUIRE(calls.load() > whileStopped);   // the render goes on: the engine was started again
 
     output.stop();
     REQUIRE_FALSE(output.isRunning());
-    REQUIRE(stopped <= 1);   // stop() by the caller never calls onStopped
+    REQUIRE(stopped == 0);   // stop() by the caller never calls onStopped
 }
 
-TEST_CASE("PreviewOutput can be destroyed while running and after a queued change", "[mac][preview]")
+TEST_CASE("PreviewOutput stops and says so once when it cannot restart", "[mac][preview]")
+{
+    std::atomic<int> calls{0};
+    int stopped = 0;
+    bool runningInCallback = true;
+    mac::PreviewOutput output;
+    output.onStopped = [&] {
+        ++stopped;
+        runningInCallback = output.isRunning();
+    };
+
+    REQUIRE(output.start(48000.0, [&](float* mono, int n) {
+        writeSilence(mono, n);
+        ++calls;
+    }));
+    pumpMainQueue(1.0, [&] { return calls.load() > 0; });
+    REQUIRE(calls.load() > 0);
+
+    output.simulateOutputChangeForTesting(true, true);
+    pumpMainQueue(2.0, [&] { return stopped > 0; });
+    REQUIRE(stopped == 1);
+    REQUIRE_FALSE(runningInCallback);
+    REQUIRE_FALSE(output.isRunning());
+
+    const int atStop = calls.load();
+    pumpMainQueue(0.3, [] { return false; });
+    REQUIRE(calls.load() == atStop);   // silent for good
+    REQUIRE(stopped == 1);
+
+    output.stop();   // already stopped: harmless, and no second onStopped
+    REQUIRE(stopped == 1);
+
+    // And it can start again on a fresh engine.
+    REQUIRE(output.start(48000.0, [&](float* mono, int n) {
+        writeSilence(mono, n);
+        ++calls;
+    }));
+    pumpMainQueue(1.0, [&] { return calls.load() > atStop; });
+    REQUIRE(calls.load() > atStop);
+    output.stop();
+}
+
+TEST_CASE("PreviewOutput can be destroyed while a configuration change is queued", "[mac][preview]")
 {
     std::atomic<int> calls{0};
     int stopped = 0;
@@ -504,14 +545,18 @@ TEST_CASE("PreviewOutput can be destroyed while running and after a queued chang
         mac::PreviewOutput output;
         output.onStopped = [&] { ++stopped; };
         REQUIRE(output.start(48000.0, [&](float* mono, int n) {
-            std::memset(mono, 0, static_cast<size_t>(n) * sizeof(float));
+            writeSilence(mono, n);
             ++calls;
         }));
         pumpMainQueue(1.0, [&] { return calls.load() > 0; });
-        output.postConfigurationChangeForTesting();   // queued on the main queue, then the output goes away
+
+        // Posted from a background thread while the main thread does not run its queue: the observer's
+        // block is queued (the posting thread waits for it), then the output goes away.
+        output.simulateOutputChangeForTesting(true, true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     const int atDestruction = calls.load();
-    pumpMainQueue(0.3, [] { return false; });
+    pumpMainQueue(0.5, [] { return false; });   // the queued block runs now, on nothing
     REQUIRE(calls.load() == atDestruction);
     REQUIRE(stopped == 0);
 }

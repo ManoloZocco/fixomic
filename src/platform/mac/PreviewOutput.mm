@@ -27,6 +27,7 @@ struct PreviewOutput::Session {
 
     std::atomic<bool> running{false}; // true from a successful start() until the output stops
     bool alive = true;                // main thread only
+    bool restartFails = false;        // main thread only; tests make the restart fail
 };
 
 namespace {
@@ -37,6 +38,29 @@ void silenceRender(std::atomic<bool>& active, std::atomic<int>& inFlight)
     active.store(false);
     while (inFlight.load() != 0)
         std::this_thread::sleep_for(std::chrono::microseconds(100));
+}
+
+// Hands the engine and its source node to a background queue, which drops the last references. AVAudioEngine
+// must not be deallocated inside its configuration-change handler (its own queue may be waiting on us, and
+// a post from another thread waits for the main queue to run our observer), and a caller's stop() or the
+// destructor can run just as that post is waiting on the main thread. So the main thread never holds the
+// last reference. The engine has been stopped by the caller.
+void releaseLater(AVAudioEngine* __strong& engine, AVAudioSourceNode* __strong& source)
+{
+    CFTypeRef engineRef = nullptr;
+    CFTypeRef sourceRef = nullptr;
+    @autoreleasepool {   // nothing autoreleased here may be the last reference either
+        engineRef = CFBridgingRetain(engine);
+        sourceRef = CFBridgingRetain(source);
+        engine = nil;
+        source = nil;
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      if (sourceRef != nullptr)
+          CFRelease(sourceRef);
+      if (engineRef != nullptr)
+          CFRelease(engineRef);
+    });
 }
 
 } // namespace
@@ -97,6 +121,7 @@ bool PreviewOutput::start(double sampleRate, Render render)
     if (![session->engine startAndReturnError:&error]) {
         silenceRender(session->active, session->inFlight);
         [session->engine stop];
+        releaseLater(session->engine, session->source);
         return false;
     }
     session->running.store(true);
@@ -130,7 +155,7 @@ void PreviewOutput::stop()
     // Our own guard first: AVAudioEngine's stop is not documented to wait for the render thread.
     silenceRender(session->active, session->inFlight);
     [session->engine stop];
-    [session->engine detachNode:session->source];
+    releaseLater(session->engine, session->source);
 }
 
 void PreviewOutput::handleConfigurationChange(const std::shared_ptr<Session>& session)
@@ -141,23 +166,38 @@ void PreviewOutput::handleConfigurationChange(const std::shared_ptr<Session>& se
     if (session->engine.isRunning)
         return;
 
-    NSError* error = nil;
-    [session->engine prepare];
-    if ([session->engine startAndReturnError:&error])
-        return;
+    if (!session->restartFails) {
+        NSError* error = nil;
+        [session->engine prepare];
+        if ([session->engine startAndReturnError:&error])
+            return;
+    }
 
     // It cannot play on the new output: stop for good, then say so, once. onStopped may destroy this.
+    // stop() hands the engine to a background queue: it is not freed inside this handler.
     stop();
     auto callback = onStopped;
     if (callback)
         callback();
 }
 
-void PreviewOutput::postConfigurationChangeForTesting()
+void PreviewOutput::simulateOutputChangeForTesting(bool engineStopped, bool restartFails)
 {
-    if (session_ != nullptr)
-        [NSNotificationCenter.defaultCenter postNotificationName:AVAudioEngineConfigurationChangeNotification
-                                                          object:session_->engine];
+    if (session_ == nullptr)
+        return;
+    session_->restartFails = restartFails;
+    if (engineStopped)
+        [session_->engine stop];   // what the system does before it posts
+
+    // Posted from another thread, as the system does: the observer's block is queued on the main queue.
+    AVAudioEngine* engine = session_->engine;
+    dispatch_semaphore_t posting = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      dispatch_semaphore_signal(posting);
+      [NSNotificationCenter.defaultCenter postNotificationName:AVAudioEngineConfigurationChangeNotification
+                                                        object:engine];
+    });
+    dispatch_semaphore_wait(posting, DISPATCH_TIME_FOREVER);
 }
 
 } // namespace fixomic::mac

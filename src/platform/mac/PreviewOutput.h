@@ -28,9 +28,11 @@ public:
     void stop() override;
     bool isRunning() const override;
 
-    // Posts AVAudioEngineConfigurationChangeNotification for this output's engine, as the system does
-    // when the output changes. For tests.
-    void postConfigurationChangeForTesting();
+    // For tests: posts AVAudioEngineConfigurationChangeNotification for this output's engine from a
+    // background thread, as the system does when the output changes. With `engineStopped` the engine is
+    // stopped first (the system does that too), so the restart has something to do; with `restartFails`
+    // that restart is made to fail.
+    void simulateOutputChangeForTesting(bool engineStopped, bool restartFails);
 
 private:
     struct Session;
