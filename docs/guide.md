@@ -638,7 +638,7 @@ sente* (while you listen, whoever is on the call cannot hear you) if an app is u
 *Mentre ascolti, fixomic Mic è in silenzio* (while you listen, fixomic Mic is silent) if none is. The
 panel's status line says *fixomic Mic in silenzio: stai riascoltando la tua voce* (fixomic Mic is
 silent: you are listening back to your voice). When the playback stops, your voice comes back by
-itself, faded in over a tenth of a second. You can record during a call: whoever is listening keeps
+itself a moment later, with a short fade. You can record during a call: whoever is listening keeps
 hearing you. Only the playback silences fixomic Mic.
 
 The playback stops by itself when you close the fixomic Voce window, press **Registra**, **Nuova

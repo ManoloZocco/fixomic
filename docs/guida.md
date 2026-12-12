@@ -620,7 +620,7 @@ Mentre suona, **fixomic Mic è in silenzio**: chi è in chiamata non sente la tu
 La finestra lo dice in rosso accanto ai pulsanti: *Mentre ascolti, chi è in chiamata non ti sente* se
 un'app sta usando fixomic Mic, *Mentre ascolti, fixomic Mic è in silenzio* se nessuna lo usa. Nel pannello
 la riga di stato dice *fixomic Mic in silenzio: stai riascoltando la tua voce*. Quando il riascolto si
-ferma, la voce torna da sola, con una dissolvenza di un decimo di secondo. Puoi registrare anche durante
+ferma, la voce torna da sola poco dopo, con una dissolvenza breve. Puoi registrare anche durante
 una chiamata: chi ti ascolta continua a sentirti; è solo il riascolto a mettere in silenzio fixomic Mic.
 
 Il riascolto si ferma da solo quando chiudi la finestra di fixomic Voce, premi **Registra**, **Nuova
