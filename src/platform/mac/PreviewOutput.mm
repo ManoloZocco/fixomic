@@ -1,5 +1,7 @@
 #include "platform/mac/PreviewOutput.h"
 
+#include "voice/FadeIn.h"
+
 #import <AVFoundation/AVFoundation.h>
 
 #include <atomic>
@@ -9,6 +11,10 @@
 #include <utility>
 
 namespace fixomic::mac {
+
+namespace {
+constexpr int kFadeInSamples = 480; // 10 ms at 48 kHz, as voice::PreviewPlayer::kFadeSamples
+}
 
 // Everything one start() creates. The render block reads it through a raw pointer: the Session owns the
 // engine, so the block cannot run once the Session is gone (stop() has silenced it before that). A
@@ -24,6 +30,11 @@ struct PreviewOutput::Session {
     // reach 0. Whichever comes first, a call that sees `active` has been counted before stop() looks.
     std::atomic<bool> active{false};
     std::atomic<int> inFlight{0};
+
+    // The fade-in after a restart on a new output: how far into the ramp the next buffer is. The main
+    // thread arms it (stores 0) while the engine is stopped, so no render can run; the render thread
+    // then advances it. At kFadeInSamples (the resting value) the render leaves the signal alone.
+    std::atomic<int> fadeInPosition{kFadeInSamples};
 
     std::atomic<bool> running{false}; // true from a successful start() until the output stops
     bool alive = true;                // main thread only
@@ -80,6 +91,7 @@ bool PreviewOutput::isRunning() const
 bool PreviewOutput::start(double sampleRate, Render render)
 {
     stop();
+    fadeInsArmed_ = 0;
     if (!(sampleRate > 0.0) || !render)
         return false;
 
@@ -105,7 +117,12 @@ bool PreviewOutput::start(double sampleRate, Render render)
 
              raw->inFlight.fetch_add(1);
              if (raw->active.load()) {
-                 raw->render(static_cast<float*>(buffer.mData), static_cast<int>(frameCount));
+                 auto* mono = static_cast<float*>(buffer.mData);
+                 raw->render(mono, static_cast<int>(frameCount));
+                 const int fadePosition = raw->fadeInPosition.load();
+                 if (fadePosition < kFadeInSamples)
+                     raw->fadeInPosition.store(
+                         voice::applyFadeIn(mono, static_cast<int>(frameCount), fadePosition, kFadeInSamples));
              } else {
                  std::memset(buffer.mData, 0, bytes);
                  *isSilence = YES;
@@ -169,8 +186,14 @@ void PreviewOutput::handleConfigurationChange(const std::shared_ptr<Session>& se
     if (!session->restartFails) {
         NSError* error = nil;
         [session->engine prepare];
-        if ([session->engine startAndReturnError:&error])
+        // The engine is stopped, so no render runs: the ramp can be armed before it starts. The position
+        // is kept (the player goes on where it was), so the first samples on the new output ramp up from 0.
+        session->fadeInPosition.store(0);
+        if ([session->engine startAndReturnError:&error]) {
+            ++fadeInsArmed_;
             return;
+        }
+        session->fadeInPosition.store(kFadeInSamples);   // not started: nothing to ramp
     }
 
     // It cannot play on the new output: stop for good, then say so, once. onStopped may destroy this.
@@ -179,6 +202,11 @@ void PreviewOutput::handleConfigurationChange(const std::shared_ptr<Session>& se
     auto callback = onStopped;
     if (callback)
         callback();
+}
+
+int PreviewOutput::fadeInsArmedForTesting() const
+{
+    return fadeInsArmed_;
 }
 
 void PreviewOutput::simulateOutputChangeForTesting(bool engineStopped, bool restartFails)

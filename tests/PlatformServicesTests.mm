@@ -1,10 +1,12 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_approx.hpp>
 
 #include "platform/mac/DriverInstaller.h"
 #include "platform/mac/LoginItem.h"
 #include "platform/mac/Permissions.h"
 #include "platform/mac/PreviewOutput.h"
 #include "platform/mac/TapSilenceWatch.h"
+#include "voice/FadeIn.h"
 
 #import <Foundation/Foundation.h>
 
@@ -19,6 +21,7 @@
 
 namespace mac = fixomic::mac;
 namespace script = fixomic::mac::driver_script;
+namespace voice = fixomic::voice;
 
 TEST_CASE("compareVersions orders dotted versions numerically", "[driver][installer]")
 {
@@ -535,6 +538,83 @@ TEST_CASE("PreviewOutput stops and says so once when it cannot restart", "[mac][
     pumpMainQueue(1.0, [&] { return calls.load() > atStop; });
     REQUIRE(calls.load() > atStop);
     output.stop();
+}
+
+TEST_CASE("fadeInGain ramps linearly from 0 to 1 over the length", "[preview][fade]")
+{
+    REQUIRE(voice::fadeInGain(0, 480) == 0.0f);
+    REQUIRE(voice::fadeInGain(240, 480) == 0.5f);
+    REQUIRE(voice::fadeInGain(479, 480) == Catch::Approx(479.0f / 480.0f));
+    REQUIRE(voice::fadeInGain(480, 480) == 1.0f);
+    REQUIRE(voice::fadeInGain(100000, 480) == 1.0f);
+    REQUIRE(voice::fadeInGain(-3, 480) == 0.0f);
+    REQUIRE(voice::fadeInGain(0, 0) == 1.0f);   // no ramp
+}
+
+TEST_CASE("applyFadeIn carries the ramp across buffers and leaves the rest alone", "[preview][fade]")
+{
+    // One buffer longer than the ramp: ramped, then untouched.
+    std::vector<float> whole(600, 1.0f);
+    REQUIRE(voice::applyFadeIn(whole.data(), 600, 0, 480) == 480);
+    REQUIRE(whole[0] == 0.0f);
+    REQUIRE(whole[240] == 0.5f);
+    REQUIRE(whole[479] == Catch::Approx(479.0f / 480.0f));
+    REQUIRE(whole[480] == 1.0f);
+    REQUIRE(whole[599] == 1.0f);
+
+    // The same ramp split over three buffers (200 + 200 + 200) is the same samples.
+    std::vector<float> split(600, 1.0f);
+    int position = 0;
+    for (int offset = 0; offset < 600; offset += 200)
+        position = voice::applyFadeIn(split.data() + offset, 200, position, 480);
+    REQUIRE(position == 480);
+    REQUIRE(split == whole);
+
+    // A buffer shorter than the ramp only advances it.
+    std::vector<float> shortBuffer(64, 1.0f);
+    REQUIRE(voice::applyFadeIn(shortBuffer.data(), 64, 0, 480) == 64);
+    REQUIRE(shortBuffer[0] == 0.0f);
+    REQUIRE(shortBuffer[63] == Catch::Approx(63.0f / 480.0f));
+
+    // Past the ramp nothing changes, and a signal is scaled, not replaced.
+    std::vector<float> after(8, 0.25f);
+    REQUIRE(voice::applyFadeIn(after.data(), 8, 480, 480) == 480);
+    REQUIRE(after == std::vector<float>(8, 0.25f));
+    std::vector<float> half(2, 0.5f);
+    REQUIRE(voice::applyFadeIn(half.data(), 2, 240, 480) == 242);
+    REQUIRE(half[0] == 0.25f);
+}
+
+TEST_CASE("PreviewOutput arms a fade-in after restarting on a new output, not after a failed restart",
+          "[mac][preview]")
+{
+    {
+        std::atomic<int> calls{0};
+        mac::PreviewOutput output;
+        REQUIRE(output.start(48000.0, [&](float* mono, int n) { writeSilence(mono, n); ++calls; }));
+        pumpMainQueue(1.0, [&] { return calls.load() > 0; });
+        REQUIRE(output.fadeInsArmedForTesting() == 0);   // the start itself is unchanged
+
+        output.simulateOutputChangeForTesting(true, false);
+        const int whileStopped = calls.load();
+        pumpMainQueue(2.0, [&] { return output.fadeInsArmedForTesting() > 0; });
+        REQUIRE(output.fadeInsArmedForTesting() == 1);
+        pumpMainQueue(2.0, [&] { return calls.load() > whileStopped; });
+        REQUIRE(output.isRunning());
+        output.stop();
+    }
+    {
+        std::atomic<int> calls{0};
+        int stopped = 0;
+        mac::PreviewOutput output;
+        output.onStopped = [&] { ++stopped; };
+        REQUIRE(output.start(48000.0, [&](float* mono, int n) { writeSilence(mono, n); ++calls; }));
+        pumpMainQueue(1.0, [&] { return calls.load() > 0; });
+        output.simulateOutputChangeForTesting(true, true);
+        pumpMainQueue(2.0, [&] { return stopped > 0; });
+        REQUIRE(stopped == 1);
+        REQUIRE(output.fadeInsArmedForTesting() == 0);
+    }
 }
 
 TEST_CASE("PreviewOutput can be destroyed while a configuration change is queued", "[mac][preview]")
