@@ -1,6 +1,6 @@
 # fixomic Voce: riascoltarsi prima e dopo, e provare i parametri sulla propria voce — Design
 
-Data: 12/12/2026. Stato: in attesa di approvazione.
+Data: 12/12/2026. Stato: approvato dall'autore il 12/12/2026.
 
 ## Intento
 
