@@ -338,12 +338,13 @@ Tertiary Ink, no track, the content narrowed by its width so nothing sits under 
   "Riprova" / "Chiudi" over the reason in Line Red caption (an action that failed, as the settings
   do; not an amber notice, which is for a degraded state).
   After a successful Learn the done view opens with a listen row (below) over "Fatto" / "Annulla": the
-  before and after of the 10 s reading. While Voce gets no audio (bypassed in the chain or with the
+  before and after of the 10 s reading, gone as soon as a new take replaces it. While Voce gets no audio (bypassed in the chain or with the
   whole panel) "Impara la mia voce" is off, and says why in its tooltip.
 - **Prova la tua voce**, under a hairline: the title in Body Strong, "Registra una frase qualsiasi e
   ascolta la differenza mentre regoli" in secondary caption, then one of three states, nothing else
   moving. Empty: "Registra" (off while Learn captures or Voce gets no audio; the reason, e.g. "Attiva
-  fixomic Voce nella catena per registrare", under it in secondary caption). Recording: "Stop", the
+  fixomic Voce nella catena per registrare", under its button in secondary caption; also over an existing
+  recording). Recording: "Stop", the
   time "0:07 / 0:30" in secondary Body and "Livello" with the level meter as in Learn; it stops by itself at
   30 s. Ready: the listen row over "Nuova registrazione". A recording that failed says why above the
   button in Line Red caption (an action that failed); the earlier recording, if any, stays.
@@ -351,8 +352,8 @@ Tertiary Ink, no track, the content narrowed by its width so nothing sits under 
   play triangle before its text; the one that plays shows a stop square and the pressed fill. Clicking
   it again stops, the other switches at the same point. Under them the position as a 4 pt bar (the
   progress bar's) with "0:04 / 0:10" in secondary caption at its right, and, while it plays, one caption
-  line: "Mentre ascolti, chi è in chiamata non ti sente" in Line Red when an app is reading fixomic Mic,
-  "Mentre ascolti, fixomic Mic è in silenzio" in secondary ink when none is. With Voce off, "fixomic Voce è
+  line in Line Red, very visible: "Mentre ascolti, chi è in chiamata non ti sente" when an app is reading
+  fixomic Mic, "Mentre ascolti, fixomic Mic è in silenzio" when none is. With Voce off, "fixomic Voce è
   disattivato: in chiamata non si sente" in secondary caption; the buttons stay on. The buttons are off
   while a capture runs and when the app has no preview to offer. Registra, "Nuova registrazione" and
   "Impara la mia voce" end the playback first.

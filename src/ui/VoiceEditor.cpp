@@ -398,6 +398,7 @@ private:
     LevelMeter level_;
     TextBlock status_{TextStyle::Caption, TextBlock::Ink::Secondary};
     TextBlock notes_{TextStyle::Caption, TextBlock::Ink::Primary};
+    std::shared_ptr<const voice::Recording> learnReading_;   // what Learn read, from when its view became done
     ListenRow learnListen_;   // the before and after of what Learn read, above Fatto / Annulla
     TryVoiceSection tryVoice_;
     LearnView view_ = LearnView::idle;
@@ -660,7 +661,9 @@ bool VoiceEditor::Content::updateLearn() {
 
     // Only a change of view or of a text moves the rows below; progress and level only repaint.
     // The before and after of the reading, once Learn is done.
-    const bool listen = view == LearnView::done && processor_.recording() != nullptr;
+    // Only that reading: a free take made from "Prova la tua voce" meanwhile is not Learn's before and after.
+    if (view != view_) learnReading_ = view == LearnView::done ? processor_.recording() : nullptr;
+    const bool listen = view == LearnView::done && learnReading_ != nullptr && processor_.recording() == learnReading_;
     const bool changed = !learnShown_ || view != view_ || phaseText != phase_.text() || statusText != status_.text() ||
                          notes != notes_.text() || failure != failure_.text() || listen != learnListen_.isVisible();
     learnShown_ = true;

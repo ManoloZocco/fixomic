@@ -1405,6 +1405,39 @@ TEST_CASE("The Learn result offers the before and after above Fatto", "[gui][voi
         CHECK(shownListenRows(editor).size() == 1);
         CHECK(visibleButton(editor, "Nuova registrazione") != nullptr);
     }
+    SECTION("a take recorded meanwhile is not the before and after of Learn") {
+        p->startLearn();
+        const auto input = learnInput();
+        constexpr size_t second = 48000;
+        feed(*p, input, 0, second * 3 / 2);
+        now += 1.5;
+        p->pumpLearnForTesting();
+        feed(*p, input, second * 3 / 2, input.size());
+        now += 12.0;
+        p->pumpLearnForTesting();
+        REQUIRE(p->learnStatus().phase == LearnPhase::done);
+        editor.refresh();
+        auto* done = visibleButton(editor, "Fatto");
+        REQUIRE(done != nullptr);
+        auto rows = shownListenRows(editor);
+        REQUIRE(rows.size() == 1);
+        CHECK(rows.front()->getParentComponent() == done->getParentComponent());   // Learn's, above Fatto
+        CHECK(shows(editor, "0:00 / 0:10"));
+
+        auto* again = visibleButton(editor, "Nuova registrazione");
+        REQUIRE(again != nullptr);
+        CHECK(again->isEnabled());
+        again->onClick();
+        REQUIRE(p->isRecording());
+        recordNoise(*p, 2.0);   // starts over and keeps a 2 s take
+        editor.refresh();
+        rows = shownListenRows(editor);
+        REQUIRE(rows.size() == 1);
+        CHECK(rows.front()->getParentComponent() != done->getParentComponent());   // the section's, not Learn's
+        CHECK(shows(editor, "0:00 / 0:02"));
+        CHECK_FALSE(shows(editor, "0:00 / 0:10"));
+        CHECK(visibleButton(editor, "Fatto") != nullptr);   // Learn's own buttons stay
+    }
     SECTION("failed: none") {
         p->startLearn();
         now += kLearnAudioTimeoutSeconds + 0.1;
@@ -1453,6 +1486,7 @@ TEST_CASE("Registra and Impara are off with the reason while Voce is bypassed", 
         CHECK(rows.front()->originalButton().isEnabled());
         CHECK(rows.front()->voiceButton().isEnabled());
         CHECK(shows(editor, utf8("fixomic Voce è disattivato: in chiamata non si sente")));
+        CHECK(shows(editor, reason));   // and how to fix it, under "Nuova registrazione"
         auto* again = visibleButton(editor, "Nuova registrazione");
         REQUIRE(again != nullptr);
         CHECK_FALSE(again->isEnabled());
@@ -1460,6 +1494,7 @@ TEST_CASE("Registra and Impara are off with the reason while Voce is bypassed", 
         p->setInactiveReason({});
         editor.refresh();
         CHECK_FALSE(shows(editor, utf8("fixomic Voce è disattivato")));
+        CHECK_FALSE(shows(editor, reason));
         CHECK(again->isEnabled());
     }
 }

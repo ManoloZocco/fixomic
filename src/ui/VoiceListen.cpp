@@ -159,7 +159,6 @@ void ListenRow::refresh(voice::VoiceProcessor& processor) {
     const auto warning = playing ? previewWarning(state.callListening) : juce::String();
     const bool inactive = processor.inactiveReason().isNotEmpty();
     const bool changed = warning != warning_.text() || inactive != inactive_.isVisible();
-    warning_.setInk(state.callListening ? TextBlock::Ink::Problem : TextBlock::Ink::Secondary);
     warning_.setText(warning);
     warning_.setVisible(warning.isNotEmpty());
     inactive_.setVisible(inactive);
@@ -269,8 +268,8 @@ void TryVoiceSection::refresh(voice::VoiceProcessor& processor) {
     const bool learning = processor.isLearning();
 
     const auto failure = !recording && status.phase == voice::RecordPhase::failed ? status.message : juce::String();
-    // Why Registra is off, said once under it (Learn's own button says it in its tooltip).
-    const auto reason = !recording && !hasRecording ? inactiveReason : juce::String();
+    // Why Registra is off, said once under its button (Learn's own button says it in its tooltip).
+    const auto reason = !recording ? inactiveReason : juce::String();
 
     const bool changed = !shown_ || recording != recording_ || ready != ready_ || showListen != listen_.isVisible() ||
                          failure != failure_.text() || reason != reason_.text();
