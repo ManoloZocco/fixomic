@@ -18,6 +18,7 @@
 #include "ui/Snapshot.h"
 #include "ui/StatusModel.h"
 #include "ui/VoiceEditor.h"
+#include "ui/VoiceListen.h"
 #include "voice/Preview.h"
 #include "voice/PreviewSink.h"
 #include "voice/VoiceProcessor.h"
@@ -360,7 +361,7 @@ TEST_CASE("VoiceEditor shows the main controls only until Avanzate is open", "[g
     }
     const int closedHeight = editor.getHeight();
     CHECK(closedHeight == editor.contentHeight());
-    CHECK(closedHeight <= 760);   // fits a 13" laptop with its title bar and the Dock
+    CHECK(closedHeight <= 860);   // taller than a 13" laptop's screen: the content scrolls then (see fitSize)
 
     auto* advanced = visibleButton(editor, "Avanzate");
     REQUIRE(advanced != nullptr);
@@ -557,9 +558,9 @@ TEST_CASE("VoiceEditor reflects Learn", "[gui][voice]") {
     CHECK(shows(editor, "Leggi ad alta voce, con la voce di sempre:"));
     CHECK(shows(editor, kSentence));
     CHECK_FALSE(shows(editor, utf8("Resta in silenzio…")));
-    auto* level = findChild<LevelMeter>(editor, [](LevelMeter&) { return true; });
+    // Learn's: the one of "Prova la tua voce" is shown only while that records.
+    auto* level = findChild<LevelMeter>(editor, [&](LevelMeter& m) { return shownIn(editor, m); });
     REQUIRE(level != nullptr);
-    CHECK(shownIn(editor, *level));
 
     SECTION("Annulla stops listening") {
         learn->onClick();
@@ -1187,4 +1188,471 @@ TEST_CASE("The app going away while the voice plays stops the output before the 
     // last change the app's hook made to them, read from them as it was made, while they still existed
     // (the preview controller is destroyed before them): the silence was lifted, not left on.
     CHECK(tmp.silence == std::vector<Silence>{kSilenceOn, kSilenceOff});
+}
+
+// ---- "Prova la tua voce" and the before and after of Learn -----------------------------------------
+
+namespace {
+
+// A voice::Preview that plays nothing: it logs what the window asks and answers with the state a test
+// sets, the way the real one would after a toggle.
+class FakePreview final : public Preview {
+public:
+    void toggle(VoiceProcessor& p, PreviewVersion version) override {
+        log.push_back(version == PreviewVersion::original ? "toggle original" : "toggle voice");
+        if (state_.playing && state_.version == version) {
+            state_.playing = false;
+        } else {
+            state_.playing = true;
+            state_.version = version;
+            if (const auto rec = p.recording()) state_.lengthSeconds = static_cast<double>(rec->samples.size()) / rec->sampleRate;
+        }
+    }
+    void stop() override {
+        log.push_back("stop");
+        state_.playing = false;
+    }
+    PreviewState state(const VoiceProcessor&) const override { return state_; }
+
+    std::vector<std::string> log;
+    PreviewState& state() { return state_; }
+
+private:
+    PreviewState state_;
+};
+
+// Registers a preview for the test and takes it away at its end, even when a REQUIRE ends it early:
+// the registration is process-wide.
+struct PreviewScope {
+    explicit PreviewScope(Preview* p) { setPreview(p); }
+    ~PreviewScope() { setPreview(nullptr); }
+};
+
+// A recording of `seconds` of noise, as the window's Registra and Stop would make it.
+void recordNoise(VoiceProcessor& p, double seconds) {
+    p.startRecording();
+    const auto input = fixomic::test::pinkNoise(static_cast<int>(std::lround(seconds * 48000.0)), -30.0f, 7, 48000.0);
+    feed(p, input, 0, input.size());
+    p.stopRecording();
+    REQUIRE(p.recording() != nullptr);
+}
+
+// The listen rows the user can see.
+std::vector<ListenRow*> shownListenRows(juce::Component& editor) {
+    std::vector<ListenRow*> all, shown;
+    collect<ListenRow>(editor, all);
+    for (auto* row : all)
+        if (shownIn(editor, *row)) shown.push_back(row);
+    return shown;
+}
+
+} // namespace
+
+TEST_CASE("Play times read minutes and two-digit seconds", "[gui][voice]") {
+    CHECK(formatPlayTime(4.9, 10.0) == "0:04 / 0:10");
+    CHECK(formatPlayTime(0.0, 30.0) == "0:00 / 0:30");
+    CHECK(formatPlayTime(7.0, 30.0) == "0:07 / 0:30");
+    CHECK(formatPlayTime(61.0, 75.2) == "1:01 / 1:15");
+    CHECK(formatPlayTime(-1.0, 10.0) == "0:00 / 0:10");
+    CHECK(formatPlayTime(std::nan(""), 10.0) == "0:00 / 0:10");
+    CHECK(previewWarning(true) == utf8("Mentre ascolti, chi è in chiamata non ti sente"));
+    CHECK(previewWarning(false) == utf8("Mentre ascolti, fixomic Mic è in silenzio"));
+}
+
+TEST_CASE("Prova la tua voce goes from Registra to Stop to the listen row", "[gui][voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    FakePreview fake;
+    PreviewScope scope(&fake);
+    auto p = makeProcessor();
+    double now = 10.0;
+    p->setClockForTesting([&now] { return now; });
+    VoiceEditor editor(*p);
+    editor.setMaximumHeight(10000);
+    editor.refresh();
+
+    CHECK(shows(editor, "Prova la tua voce"));
+    CHECK(shows(editor, "Registra una frase qualsiasi e ascolta la differenza mentre regoli"));
+    auto* record = visibleButton(editor, "Registra");
+    REQUIRE(record != nullptr);
+    CHECK(record->isEnabled());
+    CHECK(shownListenRows(editor).empty());
+    CHECK(visibleButton(editor, "Stop") == nullptr);
+    const int emptyHeight = editor.getHeight();
+
+    record->onClick();
+    REQUIRE(p->isRecording());
+    editor.refresh();
+    auto* stop = visibleButton(editor, "Stop");
+    REQUIRE(stop != nullptr);
+    CHECK(visibleButton(editor, "Registra") == nullptr);
+    CHECK(shows(editor, "0:00 / 0:30"));
+    auto* level = findChild<LevelMeter>(editor, [&](LevelMeter& m) { return shownIn(editor, m); });
+    CHECK(level != nullptr);
+    CHECK(shownListenRows(editor).empty());
+
+    const auto input = fixomic::test::pinkNoise(2 * 48000, -30.0f, 3, 48000.0);
+    feed(*p, input, 0, input.size());
+    now += 2.0;
+    p->pumpLearnForTesting();
+    editor.refresh();
+    CHECK(shows(editor, "0:02 / 0:30"));
+
+    stop->onClick();
+    REQUIRE_FALSE(p->isRecording());
+    REQUIRE(p->recording() != nullptr);
+    editor.refresh();
+    CHECK(visibleButton(editor, "Stop") == nullptr);
+    const auto rows = shownListenRows(editor);
+    REQUIRE(rows.size() == 1);
+    CHECK(visibleButton(editor, "Originale") != nullptr);
+    CHECK(visibleButton(editor, "Con fixomic Voce") != nullptr);
+    CHECK(shows(editor, "Ascolta:"));
+    CHECK(shows(editor, "0:00 / 0:02"));
+    auto* again = visibleButton(editor, "Nuova registrazione");
+    REQUIRE(again != nullptr);
+    CHECK(visibleButton(editor, "Registra") == nullptr);
+    CHECK(editor.getHeight() > emptyHeight);
+
+    SECTION("Nuova registrazione stops the preview first and starts over") {
+        fake.log.clear();
+        again->onClick();
+        CHECK(p->isRecording());
+        REQUIRE_FALSE(fake.log.empty());
+        CHECK(fake.log.front() == "stop");
+        editor.refresh();
+        CHECK(visibleButton(editor, "Stop") != nullptr);
+        CHECK(shownListenRows(editor).empty());
+    }
+    SECTION("a recording that fails says why, above Registra") {
+        // Nothing but silence: not kept.
+        p->startRecording();
+        std::vector<float> silence(48000 * 2, 0.0f);
+        feed(*p, silence, 0, silence.size());
+        p->stopRecording();
+        const auto status = p->recordStatus();
+        REQUIRE(status.phase == RecordPhase::failed);
+        editor.refresh();
+        CHECK(shows(editor, status.message));
+        CHECK(visibleButton(editor, "Nuova registrazione") != nullptr);   // the earlier one stays
+        CHECK(shownListenRows(editor).size() == 1);
+    }
+}
+
+TEST_CASE("A recording that fails with nothing before it offers Registra again", "[gui][voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    FakePreview fake;
+    PreviewScope scope(&fake);
+    auto p = makeProcessor();
+    VoiceEditor editor(*p);
+    editor.setMaximumHeight(10000);
+    p->startRecording();
+    std::vector<float> silence(48000 * 2, 0.0f);
+    feed(*p, silence, 0, silence.size());
+    p->stopRecording();
+    const auto status = p->recordStatus();
+    REQUIRE(status.phase == RecordPhase::failed);
+    editor.refresh();
+    CHECK(shows(editor, status.message));
+    CHECK(visibleButton(editor, "Registra") != nullptr);
+    CHECK(shownListenRows(editor).empty());
+}
+
+TEST_CASE("The Learn result offers the before and after above Fatto", "[gui][voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    FakePreview fake;
+    PreviewScope scope(&fake);
+    auto p = makeProcessor();
+    double now = 100.0;
+    p->setClockForTesting([&now] { return now; });
+    p->setMicrophone(MicKey{"mic-a", 0}, "Microfono esterno", std::nullopt);
+    VoiceEditor editor(*p);
+    editor.setMaximumHeight(10000);
+    editor.refresh();
+    CHECK(shownListenRows(editor).empty());
+
+    SECTION("done: one row, in the Learn area, above Fatto and Annulla") {
+        fake.log.clear();
+        p->startLearn();
+        const auto input = learnInput();
+        constexpr size_t second = 48000;
+        feed(*p, input, 0, second * 3 / 2);
+        now += 1.5;
+        p->pumpLearnForTesting();
+        feed(*p, input, second * 3 / 2, input.size());
+        now += 12.0;
+        p->pumpLearnForTesting();
+        REQUIRE(p->learnStatus().phase == LearnPhase::done);
+        editor.refresh();
+        const auto rows = shownListenRows(editor);
+        REQUIRE(rows.size() == 1);   // the section does not repeat it
+        auto* done = visibleButton(editor, "Fatto");
+        auto* undo = visibleButton(editor, "Annulla");
+        REQUIRE(done != nullptr);
+        REQUIRE(undo != nullptr);
+        CHECK(rows.front()->getParentComponent() == done->getParentComponent());
+        CHECK(rows.front()->getBottom() <= done->getY());
+        CHECK(rows.front()->getBottom() <= undo->getY());
+        CHECK(shows(editor, "0:00 / 0:10"));
+        CHECK(rows.front()->originalButton().getButtonText() == "Originale");
+        CHECK(rows.front()->voiceButton().getButtonText() == "Con fixomic Voce");
+
+        rows.front()->originalButton().onClick();
+        CHECK(fake.log.back() == "toggle original");
+
+        // Fatto keeps the result; the row moves to "Prova la tua voce".
+        done->onClick();
+        editor.refresh();
+        CHECK(shownListenRows(editor).size() == 1);
+        CHECK(visibleButton(editor, "Nuova registrazione") != nullptr);
+    }
+    SECTION("failed: none") {
+        p->startLearn();
+        now += kLearnAudioTimeoutSeconds + 0.1;
+        p->pumpLearnForTesting();
+        REQUIRE(p->learnStatus().phase == LearnPhase::failed);
+        editor.refresh();
+        CHECK(shownListenRows(editor).empty());
+    }
+}
+
+TEST_CASE("Registra and Impara are off with the reason while Voce is bypassed", "[gui][voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    FakePreview fake;
+    PreviewScope scope(&fake);
+    auto p = makeProcessor();
+    VoiceEditor editor(*p);
+    editor.setMaximumHeight(10000);
+    const auto reason = utf8("Attiva fixomic Voce nella catena per registrare");
+    p->setInactiveReason(reason);
+    editor.refresh();
+    auto* record = visibleButton(editor, "Registra");
+    auto* learn = visibleButton(editor, "Impara la mia voce");
+    REQUIRE(record != nullptr);
+    REQUIRE(learn != nullptr);
+    CHECK_FALSE(record->isEnabled());
+    CHECK_FALSE(learn->isEnabled());
+    CHECK(shows(editor, reason));
+    CHECK(record->getTooltip() == reason);
+    CHECK(learn->getTooltip() == reason);
+
+    SECTION("the reason going away enables them") {
+        p->setInactiveReason({});
+        editor.refresh();
+        CHECK(record->isEnabled());
+        CHECK(learn->isEnabled());
+        CHECK_FALSE(shows(editor, reason));
+        CHECK(learn->getTooltip() == kLearnTooltip);
+    }
+    SECTION("with a recording the listen row stays on and says Voce is off") {
+        p->setInactiveReason({});
+        recordNoise(*p, 2.0);
+        p->setInactiveReason(reason);
+        editor.refresh();
+        const auto rows = shownListenRows(editor);
+        REQUIRE(rows.size() == 1);
+        CHECK(rows.front()->originalButton().isEnabled());
+        CHECK(rows.front()->voiceButton().isEnabled());
+        CHECK(shows(editor, utf8("fixomic Voce è disattivato: in chiamata non si sente")));
+        auto* again = visibleButton(editor, "Nuova registrazione");
+        REQUIRE(again != nullptr);
+        CHECK_FALSE(again->isEnabled());
+        CHECK_FALSE(learn->isEnabled());
+        p->setInactiveReason({});
+        editor.refresh();
+        CHECK_FALSE(shows(editor, utf8("fixomic Voce è disattivato")));
+        CHECK(again->isEnabled());
+    }
+}
+
+TEST_CASE("Registra and Impara stop the preview first, and are off while the other captures", "[gui][voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    FakePreview fake;
+    PreviewScope scope(&fake);
+    auto p = makeProcessor();
+    VoiceEditor editor(*p);
+    editor.setMaximumHeight(10000);
+    editor.refresh();
+    auto* learn = visibleButton(editor, "Impara la mia voce");
+    auto* record = visibleButton(editor, "Registra");
+    REQUIRE(learn != nullptr);
+    REQUIRE(record != nullptr);
+
+    SECTION("Registra ends the playback before it records, and Impara waits") {
+        fake.state().playing = true;
+        record->onClick();
+        REQUIRE(p->isRecording());
+        REQUIRE_FALSE(fake.log.empty());
+        CHECK(fake.log.front() == "stop");
+        CHECK_FALSE(fake.state().playing);
+        editor.refresh();
+        CHECK_FALSE(learn->isEnabled());
+        CHECK_FALSE(learn->getTooltip().isEmpty());
+        p->stopRecording();
+        editor.refresh();
+        CHECK(learn->isEnabled());
+    }
+    SECTION("Impara ends the playback before it listens, and Registra waits") {
+        fake.state().playing = true;
+        learn->onClick();
+        REQUIRE(p->isLearning());
+        REQUIRE_FALSE(fake.log.empty());
+        CHECK(fake.log.front() == "stop");
+        editor.refresh();
+        auto* again = visibleButton(editor, "Registra");
+        REQUIRE(again != nullptr);
+        CHECK_FALSE(again->isEnabled());
+        CHECK_FALSE(again->getTooltip().isEmpty());
+        // Annulla is the Learn button itself, and works.
+        CHECK(learn->isEnabled());
+        learn->onClick();
+        editor.refresh();
+        CHECK(again->isEnabled());
+    }
+    SECTION("Riprova stops the playback too") {
+        double now = 0.0;
+        p->setClockForTesting([&now] { return now; });
+        p->startLearn();
+        now += kLearnAudioTimeoutSeconds + 0.1;
+        p->pumpLearnForTesting();
+        REQUIRE(p->learnStatus().phase == LearnPhase::failed);
+        editor.refresh();
+        auto* retry = visibleButton(editor, "Riprova");
+        REQUIRE(retry != nullptr);
+        fake.log.clear();
+        retry->onClick();
+        REQUIRE_FALSE(fake.log.empty());
+        CHECK(fake.log.front() == "stop");
+        CHECK(p->isLearning());
+    }
+}
+
+TEST_CASE("The listen buttons drive the preview and show its warning", "[gui][voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    recordNoise(*p, 2.0);
+
+    SECTION("with a preview") {
+        FakePreview fake;
+        PreviewScope scope(&fake);
+        VoiceEditor editor(*p);
+        editor.setMaximumHeight(10000);
+        editor.refresh();
+        auto* original = visibleButton(editor, "Originale");
+        auto* voice = visibleButton(editor, "Con fixomic Voce");
+        REQUIRE(original != nullptr);
+        REQUIRE(voice != nullptr);
+        CHECK(original->isEnabled());
+        CHECK(voice->isEnabled());
+        CHECK_FALSE(original->getToggleState());
+        CHECK_FALSE(voice->getToggleState());
+        const auto callText = utf8("Mentre ascolti, chi è in chiamata non ti sente");
+        const auto muteText = utf8("Mentre ascolti, fixomic Mic è in silenzio");
+        CHECK_FALSE(shows(editor, callText));
+        CHECK_FALSE(shows(editor, muteText));
+        const int idleHeight = editor.getHeight();
+
+        original->onClick();
+        REQUIRE(fake.log.size() == 1);
+        CHECK(fake.log.back() == "toggle original");
+        fake.state().callListening = true;
+        fake.state().positionSeconds = 1.0;
+        editor.refresh();
+        CHECK(original->getToggleState());   // the pressed look and the stop square
+        CHECK_FALSE(voice->getToggleState());
+        CHECK(shows(editor, callText));
+        CHECK_FALSE(shows(editor, muteText));
+        CHECK(shows(editor, "0:01 / 0:02"));
+        CHECK(editor.getHeight() > idleHeight);
+
+        fake.state().callListening = false;
+        editor.refresh();
+        CHECK(shows(editor, muteText));
+        CHECK_FALSE(shows(editor, callText));
+
+        voice->onClick();   // switches at the same point
+        CHECK(fake.log.back() == "toggle voice");
+        editor.refresh();
+        CHECK(voice->getToggleState());
+        CHECK_FALSE(original->getToggleState());
+
+        voice->onClick();   // again: stops
+        editor.refresh();
+        CHECK_FALSE(voice->getToggleState());
+        CHECK_FALSE(shows(editor, muteText));
+        CHECK(editor.getHeight() == idleHeight);
+    }
+    SECTION("without a preview both buttons are off") {
+        VoiceEditor editor(*p);
+        editor.setMaximumHeight(10000);
+        editor.refresh();
+        auto* original = visibleButton(editor, "Originale");
+        auto* voice = visibleButton(editor, "Con fixomic Voce");
+        REQUIRE(original != nullptr);
+        REQUIRE(voice != nullptr);
+        CHECK_FALSE(original->isEnabled());
+        CHECK_FALSE(voice->isEnabled());
+        // Registra still works: it has nothing to stop.
+        auto* again = visibleButton(editor, "Nuova registrazione");
+        REQUIRE(again != nullptr);
+        again->onClick();
+        CHECK(p->isRecording());
+    }
+}
+
+TEST_CASE("The listen row follows a preview that ends by itself and does not relayout at every tick", "[gui][voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    FakePreview fake;
+    PreviewScope scope(&fake);
+    auto p = makeProcessor();
+    recordNoise(*p, 2.0);
+    TryVoiceSection section;
+    int layouts = 0;
+    section.onLayoutChanged = [&] { ++layouts; };
+    section.setBounds(0, 0, 388, 10);
+    section.setSize(388, section.heightForWidth(388));
+    section.refresh(*p);
+    layouts = 0;
+
+    fake.state().playing = true;
+    fake.state().version = PreviewVersion::voice;
+    fake.state().lengthSeconds = 2.0;
+    section.refresh(*p);
+    CHECK(layouts == 1);   // the warning appears
+    for (int tick = 0; tick < 20; ++tick) {
+        fake.state().positionSeconds = 0.1 * tick;
+        section.refresh(*p);
+    }
+    CHECK(layouts == 1);   // a moving position only repaints
+
+    fake.state().playing = false;   // the app stopped it (the app's tick, a window closing)
+    section.refresh(*p);
+    CHECK(layouts == 2);
+    CHECK_FALSE(section.listenRow().voiceButton().getToggleState());
+}
+
+TEST_CASE("Prova la tua voce renders in light and dark with a recording playing", "[gui][voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    FakePreview fake;
+    PreviewScope scope(&fake);
+    auto p = makeProcessor();
+    recordNoise(*p, 4.0);
+    fake.state().playing = true;
+    fake.state().version = PreviewVersion::voice;
+    fake.state().lengthSeconds = 4.0;
+    fake.state().positionSeconds = 1.5;
+    fake.state().callListening = true;
+    VoiceEditor editor(*p);
+    editor.setMaximumHeight(10000);
+    editor.refresh();
+    const auto directory = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                               .getNonexistentChildFile("fixomic-voice-listen", "", false);
+    juce::String error;
+    const auto files = writeSnapshots(directory, {{"voice-listen", &editor}}, error);
+    INFO(error);
+    REQUIRE(files.size() == 2);
+    for (const auto& file : files) CHECK(file.getSize() > 0);
+    if (const auto keep = juce::SystemStats::getEnvironmentVariable("FIXOMIC_VOICE_SNAPSHOTS", {}); keep.isNotEmpty())
+        for (const auto& file : files)
+            CHECK(file.copyFileTo(juce::File(keep).getChildFile(file.getFileName())));
+    directory.deleteRecursively();
 }

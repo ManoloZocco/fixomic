@@ -155,6 +155,7 @@ add_library(fixomic_app_lib STATIC
     src/ui/Theme.cpp
     src/ui/TrayIcon.cpp
     src/ui/VoiceEditor.cpp
+    src/ui/VoiceListen.cpp
 )
 target_link_libraries(fixomic_app_lib
     PUBLIC

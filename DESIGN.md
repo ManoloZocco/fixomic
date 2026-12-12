@@ -317,7 +317,7 @@ rounded. Station markers are 11 pt circles with a 2 pt ring of ground where they
 plugin's), in the panel's design: same ground, type, switches, buttons, 16 pt edges, hairlines
 between groups. A parameter sheet is denser than the panel: groups are 10 pt / hairline / 10 pt and
 the 24 pt rows (the settings' slider and switch height) touch, a module's header row included. 420 pt
-wide; the height follows the content (≈ 760 pt with "Avanzate" closed) down to 8 pt above the bottom
+wide; the height follows the content (≈ 850 pt with "Avanzate" closed) down to 8 pt above the bottom
 of the usable area of the display the window is on, followed as the window moves (never under 240
 pt). Beyond that the content scrolls with the trackpad and a scrollbar says so: JUCE's thumb in
 Tertiary Ink, no track, the content narrowed by its width so nothing sits under it. Opening
@@ -337,6 +337,25 @@ Tertiary Ink, no track, the content narrowed by its width so nothing sits under 
   Done: "Fatto" / "Annulla" over the status row and the notes in ink caption, one per line. Failed:
   "Riprova" / "Chiudi" over the reason in Line Red caption (an action that failed, as the settings
   do; not an amber notice, which is for a degraded state).
+  After a successful Learn the done view opens with a listen row (below) over "Fatto" / "Annulla": the
+  before and after of the 10 s reading. While Voce gets no audio (bypassed in the chain or with the
+  whole panel) "Impara la mia voce" is off, and says why in its tooltip.
+- **Prova la tua voce**, under a hairline: the title in Body Strong, "Registra una frase qualsiasi e
+  ascolta la differenza mentre regoli" in secondary caption, then one of three states, nothing else
+  moving. Empty: "Registra" (off while Learn captures or Voce gets no audio; the reason, e.g. "Attiva
+  fixomic Voce nella catena per registrare", under it in secondary caption). Recording: "Stop", the
+  time "0:07 / 0:30" in secondary Body and "Livello" with the level meter as in Learn; it stops by itself at
+  30 s. Ready: the listen row over "Nuova registrazione". A recording that failed says why above the
+  button in Line Red caption (an action that failed); the earlier recording, if any, stays.
+  **Listen row**: "Ascolta:" (Body) and two push buttons, "Originale" and "Con fixomic Voce", each with a
+  play triangle before its text; the one that plays shows a stop square and the pressed fill. Clicking
+  it again stops, the other switches at the same point. Under them the position as a 4 pt bar (the
+  progress bar's) with "0:04 / 0:10" in secondary caption at its right, and, while it plays, one caption
+  line: "Mentre ascolti, chi è in chiamata non ti sente" in Line Red when an app is reading fixomic Mic,
+  "Mentre ascolti, fixomic Mic è in silenzio" in secondary ink when none is. With Voce off, "fixomic Voce è
+  disattivato: in chiamata non si sente" in secondary caption; the buttons stay on. The buttons are off
+  while a capture runs and when the app has no preview to offer. Registra, "Nuova registrazione" and
+  "Impara la mia voce" end the playback first.
 - **The five modules** (Gate, EQ, Compressore, De-esser, Protezione picchi), each a group: the name in
   Body Strong with a one-line tooltip, the module's switch at the right and, left of it, a 48 pt
   indicator in Line Green: the gate an 11 pt dot, filled while the voice passes, a 2 pt tertiary ring

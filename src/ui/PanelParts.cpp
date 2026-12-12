@@ -16,6 +16,32 @@ float meterX(float db, float width) { return meterFraction(db) * width; }
 
 } // namespace
 
+// ---- ProgressBar ------------------------------------------------------------------------------
+
+ProgressBar::ProgressBar() {
+    setInterceptsMouseClicks(false, false);
+    setTitle("Avanzamento");
+}
+
+void ProgressBar::setFraction(float fraction) {
+    fraction = juce::jlimit(0.0f, 1.0f, fraction);
+    if (std::abs(fraction - fraction_) < 0.002f) return;
+    fraction_ = fraction;
+    repaint();
+}
+
+void ProgressBar::paint(juce::Graphics& g) {
+    const auto& p = Theme::palette(*this);
+    const float h = 4.0f;
+    const auto bar = getLocalBounds().toFloat().withSizeKeepingCentre(static_cast<float>(getWidth()), h);
+    g.setColour(p.track);
+    g.fillRoundedRectangle(bar, h / 2.0f);
+    if (fraction_ > 0.0f) {
+        g.setColour(p.accent);
+        g.fillRoundedRectangle(bar.withWidth(std::max(h, bar.getWidth() * fraction_)), h / 2.0f);
+    }
+}
+
 // ---- LevelMeter -------------------------------------------------------------------------------
 
 void LevelMeter::setLevel(float peakDb) {
