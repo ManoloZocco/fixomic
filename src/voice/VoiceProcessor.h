@@ -83,7 +83,8 @@ struct RecordStatus {
 //    kLearnAudioTimeoutSeconds without new audio). There is one buffer, so a Learn and a recording
 //    never run together. When it ends, the samples written are copied (on the message thread) into a
 //    new Recording that recording() returns, if there are enough of them and they are not digital
-//    silence. A recording lives in memory only: never on disk, never in the saved state.
+//    silence. A successful Learn leaves its reading as the recording the same way. A recording lives
+//    in memory only: never on disk, never in the saved state.
 //  - A change of state that is not a parameter (setPreset(), a recompute in setMicrophone(), a Learn
 //    applied or undone) calls updateHostDisplay() with nonParameterStateChanged, on the message
 //    thread: PluginChain saves the configuration on it.
@@ -137,7 +138,8 @@ public:
     // running, and forgets the undo of an earlier one. The result is stored for the microphone in
     // use now (if none was named yet, for the unnamed MicKey{}) with the input volume last given to
     // setMicrophone(); it replaces that microphone's measures, clears the user's offsets and
-    // recomputes the parameters. A setMicrophone() with another key before the result is applied
+    // recomputes the parameters. Its reading (the samples after the room noise, at Learn's sample
+    // rate) becomes recording(). A setMicrophone() with another key before the result is applied
     // fails it; changing preset meanwhile is fine. Loading a state (setStateInformation) ends it.
     // A recording in progress is dropped (nothing of it is kept); the earlier one stays.
     void startLearn();
@@ -146,7 +148,7 @@ public:
     void cancelLearn();
     // After a successful Learn: puts back the preset, offsets and measures it replaced and, unless
     // setMicrophone() has changed them since, the microphone and volume the parameters were computed
-    // for, so the parameters are exactly the ones from before. Back to idle.
+    // for, so the parameters are exactly the ones from before. Back to idle. The recording stays.
     void undoLearn();
     LearnStatus learnStatus() const;
     // From waitingForAudio to analyzing: the engine must keep the microphone open.
@@ -295,7 +297,7 @@ private:
     void stopLearn(LearnPhase phase, const juce::String& message);
     void updateLearn(bool waitForAnalysis);
     void startAnalysis();
-    void applyLearn(const LearnOutcome& outcome);
+    void applyLearn(const LearnOutcome& outcome, std::shared_ptr<const Recording> reading);
 
     void cancelRecording();                  // drops one in progress and any failure: keeps nothing
     void updateRecording();                  // the timer's work while recording

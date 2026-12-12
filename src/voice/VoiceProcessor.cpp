@@ -655,9 +655,16 @@ void VoiceProcessor::updateLearn(bool waitForAnalysis) {
     if (analysis_ != nullptr && (waitForAnalysis || analysis_->finished.load(std::memory_order_acquire))) {
         if (analysis_->thread.joinable()) analysis_->thread.join();
         const LearnOutcome outcome = std::move(analysis_->outcome);
+        const std::unique_ptr<Capture> capture = std::move(analysis_->capture);
+        const int silenceSamples = analysis_->silenceSamples;
+        const double sampleRate = analysis_->sampleRate;
         analysis_.reset();
         if (outcome.ok) {
-            applyLearn(outcome);
+            // The reading is what came after the room noise, copied here on the message thread.
+            auto reading = std::make_shared<Recording>();
+            reading->samples.assign(capture->samples.begin() + silenceSamples, capture->samples.end());
+            reading->sampleRate = sampleRate;
+            applyLearn(outcome, std::move(reading));
         } else {
             stopLearn(LearnPhase::failed, outcome.failure);
         }
@@ -687,7 +694,7 @@ void VoiceProcessor::startAnalysis() {
     analysis_ = std::move(job);
 }
 
-void VoiceProcessor::applyLearn(const LearnOutcome& outcome) {
+void VoiceProcessor::applyLearn(const LearnOutcome& outcome, std::shared_ptr<const Recording> reading) {
     Measures measures = outcome.measures;
     measures.inputVolumeDb = learnVolumeDb_;
     measures.when = juce::Time::getCurrentTime();
@@ -708,6 +715,7 @@ void VoiceProcessor::applyLearn(const LearnOutcome& outcome) {
         undo_->keyAfter = currentKey_;
         undo_->volumeDbAfter = currentVolumeDb_;
     }
+    recording_ = std::move(reading); // the reading is the recording now: message thread, as finishRecording()
     learnTimer_.stopTimer();
     learn_ = LearnStatus{};
     learn_.phase = LearnPhase::done;

@@ -1088,6 +1088,77 @@ TEST_CASE("Learn captures from processBlock and applies the result", "[voice]") 
     }
 }
 
+TEST_CASE("A successful Learn leaves its reading as the recording", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    double now = 200.0;
+    p->setClockForTesting([&now] { return now; });
+    p->setMicrophone(MicKey{"mic-a", 0}, "Mic A", std::nullopt);
+
+    // A Learn that hears nothing leaves the recording as it was: none yet...
+    p->startLearn();
+    now += 5.0;
+    p->pumpLearnForTesting();
+    REQUIRE(p->learnStatus().phase == LearnPhase::failed);
+    CHECK(p->recording() == nullptr);
+
+    // ...or the free recording kept before it.
+    p->startRecording();
+    const auto tone = sine(2.0);
+    feed(*p, tone, 0, tone.size());
+    p->stopRecording();
+    const auto earlier = p->recording();
+    REQUIRE(earlier != nullptr);
+    p->startLearn();
+    now += 5.0;
+    p->pumpLearnForTesting();
+    REQUIRE(p->learnStatus().phase == LearnPhase::failed);
+    CHECK(p->recording() == earlier);
+
+    // A successful one keeps exactly its reading: the 10 s after the 3 s of room noise, unprocessed.
+    const auto input = learnInput();
+    p->startLearn();
+    feed(*p, input, 0, input.size());
+    p->pumpLearnForTesting();
+    REQUIRE(p->learnStatus().phase == LearnPhase::done);
+    const auto reading = p->recording();
+    REQUIRE(reading != nullptr);
+    CHECK(reading != earlier);
+    CHECK(reading->sampleRate == 48000.0);
+    const std::vector<float> speech(input.begin() + 3 * 48000, input.begin() + 13 * 48000);
+    REQUIRE(reading->samples.size() == speech.size());
+    CHECK(reading->samples == speech);
+
+    SECTION("undo leaves the recording as it is") {
+        p->undoLearn();
+        CHECK(p->recording() == reading);
+    }
+    SECTION("dismissing the result leaves the recording as it is") {
+        p->cancelLearn();
+        CHECK(p->recording() == reading);
+    }
+}
+
+TEST_CASE("Learn's reading is kept at the sample rate Learn ran at", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor(44100.0);
+    double now = 300.0;
+    p->setClockForTesting([&now] { return now; });
+    p->setMicrophone(MicKey{"mic-a", 0}, "Mic A", std::nullopt);
+
+    const auto input = learnInput(44100.0);
+    p->startLearn();
+    feed(*p, input, 0, input.size());
+    p->pumpLearnForTesting();
+    REQUIRE(p->learnStatus().phase == LearnPhase::done);
+    const auto reading = p->recording();
+    REQUIRE(reading != nullptr);
+    CHECK(reading->sampleRate == 44100.0);
+    const std::vector<float> speech(input.begin() + 3 * 44100, input.begin() + 13 * 44100);
+    REQUIRE(reading->samples.size() == speech.size());
+    CHECK(reading->samples == speech);
+}
+
 TEST_CASE("Learn keeps going when the preset changes and starts afresh when asked again", "[voice]") {
     juce::ScopedJuceInitialiser_GUI gui;
     auto p = makeProcessor();
