@@ -5,6 +5,7 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -19,6 +20,7 @@
 #include "dsp/PluginChain.h"
 #include "support/AllocCounter.h"
 #include "support/VoiceSignals.h"
+#include "voice/VoiceCore.h"
 #include "voice/VoiceProcessor.h"
 
 using Catch::Approx;
@@ -80,6 +82,34 @@ void process(VoiceProcessor& p, juce::AudioBuffer<float>& buffer) {
 
 void switchEverythingOff(VoiceProcessor& p) {
     for (const char* id : {"gate_on", "eq_on", "comp_on", "ess_on", "lim_on"}) userSet(p, id, 0.0f);
+}
+
+// 10 s of reading (seed 7) at -26 dBFS RMS over pink noise at -60 dBFS. reading() would add its own
+// -60 dB noise by default, so that is switched off and the noise is added here.
+std::vector<float> testReading() {
+    constexpr int n = 10 * 48000;
+    fixomic::test::Reading options;
+    options.seed = 7;
+    options.noiseDb = -200.0f;
+    auto signal = fixomic::test::reading(n, options);
+    fixomic::test::scaleToRmsDb(signal, -26.0f);
+    const auto noise = fixomic::test::pinkNoise(n, -60.0f, 1007);
+    for (int i = 0; i < n; ++i) signal[static_cast<size_t>(i)] += noise[static_cast<size_t>(i)];
+    return signal;
+}
+
+// The input through processBlock() in blocks of `block` samples; what comes out, in order.
+std::vector<float> processInBlocks(VoiceProcessor& p, const std::vector<float>& input, int block) {
+    std::vector<float> out = input;
+    juce::MidiBuffer midi;
+    const int total = static_cast<int>(out.size());
+    for (int start = 0; start < total; start += block) {
+        const int count = std::min(block, total - start);
+        float* channel[1] = {out.data() + start};
+        juce::AudioBuffer<float> view(channel, 1, count);
+        p.processBlock(view, midi);
+    }
+    return out;
 }
 
 } // namespace
@@ -706,6 +736,41 @@ TEST_CASE("Choosing a preset clears the modified flag", "[voice]") {
     p.setPreset(PresetId::natural);
     CHECK_FALSE(p.isModified());
     CHECK(param(p, "comp_ratio") == Approx(natural.comp.ratio).margin(0.06));
+}
+
+TEST_CASE("VoiceCore gives the same output as the processor for the same input and settings", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor(48000.0, 480);
+    VoiceCore core;
+    REQUIRE(core.prepare(48000.0, 480) == p->getLatencySamples());
+    const auto input = testReading();
+    std::vector<float> viaCore = input;
+    for (int start = 0; start < static_cast<int>(input.size()); start += 480)
+        core.process(viaCore.data() + start, 480, p->currentSettings());
+    const auto viaProcessor = processInBlocks(*p, input, 480);
+    CHECK(viaCore == viaProcessor); // bit for bit
+}
+
+TEST_CASE("VoiceCore after reset() processes like a freshly prepared one", "[voice]") {
+    const auto input = testReading();
+    const VoiceSettings settings = computeSettings(PresetId::noisyRoom, nullptr, std::nullopt);
+    VoiceCore used;
+    VoiceCore fresh;
+    used.prepare(48000.0, 480);
+    fresh.prepare(48000.0, 480);
+
+    // a second of signal through `used` first, so that its state is not the prepared one
+    std::vector<float> warmUp(input.begin(), input.begin() + 48000);
+    for (int start = 0; start < 48000; start += 480) used.process(warmUp.data() + start, 480, settings);
+    used.reset();
+
+    std::vector<float> viaUsed(input.begin() + 48000, input.begin() + 2 * 48000);
+    std::vector<float> viaFresh = viaUsed;
+    for (int start = 0; start < 48000; start += 480) {
+        used.process(viaUsed.data() + start, 480, settings);
+        fresh.process(viaFresh.data() + start, 480, settings);
+    }
+    CHECK(viaUsed == viaFresh); // bit for bit
 }
 
 // Spec section 2: coefficients are recomputed only when a parameter changes. The processor hands a

@@ -24,13 +24,6 @@ double steadyClockSeconds() {
     return juce::Time::getMillisecondCounterHiRes() * 0.001;
 }
 
-int gateLookaheadFor(double sampleRate) {
-    return static_cast<int>(std::lround(0.002 * sampleRate));
-}
-int limiterLookaheadFor(double sampleRate) {
-    return static_cast<int>(std::lround(0.001 * sampleRate));
-}
-
 std::atomic<VoiceProcessor::EditorFactory>& editorFactory() {
     static std::atomic<VoiceProcessor::EditorFactory> factory{nullptr};
     return factory;
@@ -195,17 +188,8 @@ VoiceProcessor::~VoiceProcessor() {
 }
 
 void VoiceProcessor::prepareModules(double sampleRate, int maxBlock) {
-    settingsApplied_ = false; // the next block hands every module its parameters afresh
-    inputLevelDb_.assign(static_cast<size_t>(maxBlock > 0 ? maxBlock : kDefaultBlock), -200.0f);
-    const int gateLookahead = gateLookaheadFor(sampleRate);
-    const int limiterLookahead = limiterLookaheadFor(sampleRate);
-    gate_.prepare(sampleRate, gateLookahead);
-    eq_.prepare(sampleRate);
-    comp_.prepare(sampleRate);
-    ess_.prepare(sampleRate);
-    lim_.prepare(sampleRate, limiterLookahead);
+    setLatencySamples(core_.prepare(sampleRate, maxBlock > 0 ? maxBlock : kDefaultBlock));
     sampleRate_.store(sampleRate);
-    setLatencySamples(gateLookahead + limiterLookahead);
 }
 
 void VoiceProcessor::prepareToPlay(double sampleRate, int maximumExpectedSamplesPerBlock) {
@@ -227,6 +211,12 @@ float peakOf(const float* samples, int n) noexcept {
 
 } // namespace
 
+VoiceSettings VoiceProcessor::currentSettings() const noexcept {
+    VoiceSettings settings;
+    for (size_t i = 0; i < rawValues_.size(); ++i) setValueAt(settings, i, rawValues_[i]->load(std::memory_order_relaxed));
+    return settings;
+}
+
 void VoiceProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
     juce::ScopedNoDenormals noDenormals;
 
@@ -234,46 +224,10 @@ void VoiceProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     const int channels = buffer.getNumChannels();
     if (n <= 0 || channels <= 0) return;
 
-    // Parameters -> settings -> modules. A module is handed its parameters only when they differ
-    // from the last ones (spec section 2: coefficients are recomputed only on a change); it smooths
-    // the change itself.
-    VoiceSettings settings;
-    for (size_t i = 0; i < rawValues_.size(); ++i) setValueAt(settings, i, rawValues_[i]->load(std::memory_order_relaxed));
-    const auto update = [this](auto& module, const auto& wanted, auto& applied) noexcept {
-        if (settingsApplied_ && wanted == applied) return;
-        module.setParams(wanted);
-        applied = wanted;
-        ++moduleParameterUpdates_;
-    };
-    update(gate_, settings.gate, appliedSettings_.gate);
-    update(eq_, settings.eq, appliedSettings_.eq);
-    update(comp_, settings.comp, appliedSettings_.comp);
-    update(ess_, settings.ess, appliedSettings_.ess);
-    update(lim_, settings.lim, appliedSettings_.lim);
-    settingsApplied_ = true;
-    ess_.setActivityFloorDb(gate_.closeDb());
-
     float* io = buffer.getWritePointer(0);
     inputDb_.store(gainToDb(peakOf(io, n)), std::memory_order_relaxed);
     if (capture_.load(std::memory_order_relaxed) != nullptr) captureInput(io, n); // raw: analyzeLearn cleans it
-    // NaN / inf are silence and nothing past +-1000 gets in: the square of a larger finite sample
-    // could overflow a detector.
-    for (int i = 0; i < n; ++i) io[i] = sanitizeSample(io[i]);
-
-    // In pieces of inputLevelDb_'s size: the whole block, unless the host sends more than it announced
-    // (the modules' meters then cover the last piece).
-    const int piece = static_cast<int>(inputLevelDb_.size());
-    for (int start = 0; start < n; start += piece) {
-        float* part = io + start;
-        const int count = std::min(piece, n - start);
-        gate_.process(part, count, inputLevelDb_.data());
-        eq_.process(part, count);
-        comp_.process(part, count);
-        ess_.process(part, count, inputLevelDb_.data());
-        lim_.process(part, count);
-    }
-    resetNonFiniteModules();
-
+    core_.process(io, n, currentSettings());
     outputDb_.store(gainToDb(peakOf(io, n)), std::memory_order_relaxed);
 
     for (int channel = 1; channel < channels; ++channel) {
@@ -281,22 +235,12 @@ void VoiceProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     }
 }
 
-void VoiceProcessor::resetNonFiniteModules() noexcept {
-    // Spec section 2: a non-finite internal state is cleared by the next block. A few comparisons
-    // per module; reset() never allocates.
-    if (!gate_.isFinite()) gate_.reset();
-    if (!eq_.isFinite()) eq_.reset();
-    if (!comp_.isFinite()) comp_.reset();
-    if (!ess_.isFinite()) ess_.reset();
-    if (!lim_.isFinite()) lim_.reset();
-}
-
 VoiceProcessor::Meters VoiceProcessor::meters() const noexcept {
-    return Meters{gate_.gainDb(),
-                  gate_.isOpen(),
-                  comp_.gainReductionDb(),
-                  ess_.gainReductionDb(),
-                  lim_.gainReductionDb(),
+    return Meters{core_.gateDb(),
+                  core_.gateOpen(),
+                  core_.compDb(),
+                  core_.essDb(),
+                  core_.limDb(),
                   inputDb_.load(std::memory_order_relaxed),
                   outputDb_.load(std::memory_order_relaxed)};
 }

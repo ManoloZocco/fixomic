@@ -9,9 +9,8 @@
 #include <thread>
 #include <vector>
 
-#include "voice/Dynamics.h"
-#include "voice/Tone.h"
 #include "voice/VoiceAnalysis.h"
+#include "voice/VoiceCore.h"
 #include "voice/VoiceSettings.h"
 
 namespace fixomic::voice {
@@ -140,7 +139,13 @@ public:
     bool isLearnTimerRunningForTesting() const { return learnTimer_.isTimerRunning(); }
     // Tests, on the thread that calls processBlock(): how many times it has handed a module its
     // parameters (each time recomputes that module's coefficients).
-    int moduleParameterUpdatesForTesting() const { return moduleParameterUpdates_; }
+    int moduleParameterUpdatesForTesting() const { return core_.parameterUpdates(); }
+
+    // ---- settings (any thread) ---------------------------------------------------------------
+
+    // The parameters as processBlock() reads them now, from the atomics. A VoiceCore given them
+    // processes a block the way processBlock() does.
+    VoiceSettings currentSettings() const noexcept;
 
     // ---- meters (any thread) -----------------------------------------------------------------
 
@@ -217,7 +222,6 @@ private:
     static BusesProperties monoBuses();
     void parameterChanged(const juce::String& parameterId, float newValue) override;
     void prepareModules(double sampleRate, int maxBlock);
-    void resetNonFiniteModules() noexcept; // audio thread, at the end of every block
     // Recomputes the settings from the preset, measures and volume, and writes the parameters.
     void recompute();
     void notifyStateChanged(); // to the host: a change of state that is not a parameter
@@ -250,19 +254,7 @@ private:
     std::atomic<bool> applying_{false}; // recompute() is writing the parameters: no offsets then
 
     // Audio thread.
-    Gate gate_;
-    Equalizer eq_;
-    Compressor comp_;
-    DeEsser ess_;
-    PeakLimiter lim_;
-    // The plugin input's level per sample, as the gate's detector hears it: the de-esser's activity
-    // (it does not de-ess what is under the gate's close threshold). Sized by prepareModules() to
-    // the announced block; a longer block is processed in pieces of this size.
-    std::vector<float> inputLevelDb_;
-    // What each module was last handed (valid once settingsApplied_); prepareModules() clears the flag.
-    VoiceSettings appliedSettings_;
-    bool settingsApplied_ = false;
-    int moduleParameterUpdates_ = 0;
+    VoiceCore core_;
     std::atomic<float> inputDb_{-200.0f};
     std::atomic<float> outputDb_{-200.0f};
     std::atomic<double> sampleRate_{48000.0};

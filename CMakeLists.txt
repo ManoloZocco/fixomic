@@ -38,6 +38,7 @@ add_library(fixomic_core STATIC
     src/voice/Tone.cpp
     src/voice/VoiceSettings.cpp
     src/voice/VoiceAnalysis.cpp
+    src/voice/VoiceCore.cpp
     src/voice/VoiceProcessor.cpp
     src/voice/VoiceChain.cpp
     src/platform/mac/CoreAudioDevices.mm
