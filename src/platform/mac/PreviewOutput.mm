@@ -1,0 +1,163 @@
+#include "platform/mac/PreviewOutput.h"
+
+#import <AVFoundation/AVFoundation.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <thread>
+#include <utility>
+
+namespace fixomic::mac {
+
+// Everything one start() creates. The render block reads it through a raw pointer: the Session owns the
+// engine, so the block cannot run once the Session is gone (stop() has silenced it before that). A
+// notification block already queued when stop() runs finds the weak_ptr expired, or `alive` false.
+struct PreviewOutput::Session {
+    AVAudioEngine* engine = nil;
+    AVAudioSourceNode* source = nil;
+    id<NSObject> observer = nil;
+    Render render;
+
+    // The render thread and stop() meet through these two, sequentially consistent: the render block
+    // counts itself in and then reads `active`; stop() clears `active` and then waits for `inFlight` to
+    // reach 0. Whichever comes first, a call that sees `active` has been counted before stop() looks.
+    std::atomic<bool> active{false};
+    std::atomic<int> inFlight{0};
+
+    std::atomic<bool> running{false}; // true from a successful start() until the output stops
+    bool alive = true;                // main thread only
+};
+
+namespace {
+
+// After this returns no call to the Render is in flight and none will start: they find `active` false.
+void silenceRender(std::atomic<bool>& active, std::atomic<int>& inFlight)
+{
+    active.store(false);
+    while (inFlight.load() != 0)
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+}
+
+} // namespace
+
+PreviewOutput::PreviewOutput() = default;
+
+PreviewOutput::~PreviewOutput()
+{
+    stop();
+}
+
+bool PreviewOutput::isRunning() const
+{
+    return session_ != nullptr && session_->running.load();
+}
+
+bool PreviewOutput::start(double sampleRate, Render render)
+{
+    stop();
+    if (!(sampleRate > 0.0) || !render)
+        return false;
+
+    auto session = std::make_shared<Session>();
+    session->render = std::move(render);
+
+    AVAudioFormat* format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:sampleRate channels:1];
+    if (format == nil)
+        return false;
+
+    Session* raw = session.get();
+    session->engine = [[AVAudioEngine alloc] init];
+    session->source = [[AVAudioSourceNode alloc]
+        initWithFormat:format
+           renderBlock:^OSStatus(BOOL* isSilence, const AudioTimeStamp*, AVAudioFrameCount frameCount,
+                                 AudioBufferList* outputData) {
+             if (outputData->mNumberBuffers == 0)
+                 return noErr;
+             auto& buffer = outputData->mBuffers[0];
+             const auto bytes = static_cast<UInt32>(frameCount * sizeof(float));
+             if (buffer.mData == nullptr || buffer.mDataByteSize < bytes)
+                 return noErr;
+
+             raw->inFlight.fetch_add(1);
+             if (raw->active.load()) {
+                 raw->render(static_cast<float*>(buffer.mData), static_cast<int>(frameCount));
+             } else {
+                 std::memset(buffer.mData, 0, bytes);
+                 *isSilence = YES;
+             }
+             raw->inFlight.fetch_sub(1);
+             return noErr;
+           }];
+    [session->engine attachNode:session->source];
+    [session->engine connect:session->source to:session->engine.mainMixerNode format:format];
+
+    session->active.store(true);
+    NSError* error = nil;
+    if (![session->engine startAndReturnError:&error]) {
+        silenceRender(session->active, session->inFlight);
+        [session->engine stop];
+        return false;
+    }
+    session->running.store(true);
+
+    // The system stops the engine when the output changes and posts this; the block runs on the main queue.
+    std::weak_ptr<Session> weak = session;
+    session->observer = [NSNotificationCenter.defaultCenter
+        addObserverForName:AVAudioEngineConfigurationChangeNotification
+                    object:session->engine
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification*) {
+                  if (auto s = weak.lock())
+                      handleConfigurationChange(s);
+                }];
+
+    session_ = std::move(session);
+    return true;
+}
+
+void PreviewOutput::stop()
+{
+    if (session_ == nullptr)
+        return;
+    auto session = std::move(session_);
+    session->alive = false;
+    session->running.store(false);
+    if (session->observer != nil) {
+        [NSNotificationCenter.defaultCenter removeObserver:session->observer];
+        session->observer = nil;
+    }
+    // Our own guard first: AVAudioEngine's stop is not documented to wait for the render thread.
+    silenceRender(session->active, session->inFlight);
+    [session->engine stop];
+    [session->engine detachNode:session->source];
+}
+
+void PreviewOutput::handleConfigurationChange(const std::shared_ptr<Session>& session)
+{
+    if (!session->alive || session != session_)
+        return;
+    // The engine is normally stopped by now; if it is running (nothing to move to) there is nothing to do.
+    if (session->engine.isRunning)
+        return;
+
+    NSError* error = nil;
+    [session->engine prepare];
+    if ([session->engine startAndReturnError:&error])
+        return;
+
+    // It cannot play on the new output: stop for good, then say so, once. onStopped may destroy this.
+    stop();
+    auto callback = onStopped;
+    if (callback)
+        callback();
+}
+
+void PreviewOutput::postConfigurationChangeForTesting()
+{
+    if (session_ != nullptr)
+        [NSNotificationCenter.defaultCenter postNotificationName:AVAudioEngineConfigurationChangeNotification
+                                                          object:session_->engine];
+}
+
+} // namespace fixomic::mac

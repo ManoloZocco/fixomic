@@ -1,0 +1,42 @@
+#pragma once
+
+#include <memory>
+
+#include "voice/PreviewSink.h"
+
+namespace fixomic::mac {
+
+// The Mac's output for replaying the user's voice in "Prova la tua voce": an AVAudioEngine with one
+// mono AVAudioSourceNode at the sample rate given to start(), connected to the main mixer, which
+// converts to the default output's rate and spreads the mono over its channels. It is separate from the
+// fixomic engine and its private aggregate: it plays on whatever the default output is (headphones or
+// speakers) and only while the preview runs.
+//
+// When the output changes (headphones plugged or unplugged, another default output) it restarts on the
+// new one; if it cannot, it stops and calls onStopped once, on the main queue.
+//
+// Message thread only (start, stop, isRunning, destruction). The Render runs on a Core Audio thread;
+// stop() and the destructor wait for a call in flight to return.
+class PreviewOutput final : public voice::PreviewSink {
+public:
+    PreviewOutput();
+    ~PreviewOutput() override;
+    PreviewOutput(const PreviewOutput&) = delete;
+    PreviewOutput& operator=(const PreviewOutput&) = delete;
+
+    bool start(double sampleRate, Render render) override;
+    void stop() override;
+    bool isRunning() const override;
+
+    // Posts AVAudioEngineConfigurationChangeNotification for this output's engine, as the system does
+    // when the output changes. For tests.
+    void postConfigurationChangeForTesting();
+
+private:
+    struct Session;
+    void handleConfigurationChange(const std::shared_ptr<Session>& session);
+
+    std::shared_ptr<Session> session_;
+};
+
+} // namespace fixomic::mac

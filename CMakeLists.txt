@@ -53,6 +53,7 @@ add_library(fixomic_core STATIC
     src/platform/mac/DriverInstaller.mm
     src/platform/mac/LoginItem.mm
     src/platform/mac/StatusItem.mm
+    src/platform/mac/PreviewOutput.mm
     src/plugins/PluginCatalog.cpp
     src/plugins/PluginWindows.cpp
     src/ui/ChainModel.cpp    # the UI's pure logic: no AppController, no GUI
@@ -72,6 +73,7 @@ set_source_files_properties(
     src/platform/mac/DriverInstaller.mm
     src/platform/mac/LoginItem.mm
     src/platform/mac/StatusItem.mm
+    src/platform/mac/PreviewOutput.mm
     tests/MacEngineTests.mm
     tests/PlatformServicesTests.mm
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
