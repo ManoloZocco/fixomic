@@ -500,6 +500,17 @@ nuova uscita: macOS sposta l'audio da solo, senza avvisare l'app, quando i forma
 corretto con una dissolvenza di 10 ms quando il tempo dell'uscita salta (commit `5ba974d` e `c986b38`) e
 riprovato: la ripresa parte da zero e sale in 10 ms. Il taglio sull'uscita lasciata resta: lo fa macOS.
 
+**Dopo la revisione finale (13/12, mattina).** La revisione di tutto il ramo ha chiesto due correzioni
+(commit `e359996` e `b53a33d`). fixomic Mic ora resta in silenzio anche per la latenza dell'uscita su cui
+si ascolta (letta dal dispositivo, più 50 ms, almeno 100 ms, al massimo 5 s), così con un'uscita lenta
+(Bluetooth, AirPlay) la coda del riascolto non arriva in chiamata. La dissolvenza al cambio d'uscita
+tollera 32 campioni di scarto nel tempo dell'uscita invece di mezzo. Riprova dal vivo con la build
+`da116d1`, BlackHole impostato a 44,1 kHz (l'ascolto passa dal convertitore di frequenza): nessun tremolio
+(i cali profondi dell'inviluppo restano al 2-6 % delle finestre, come a 48 kHz, contro il 99-100 % di una
+dissolvenza che ripartisse a ogni blocco, simulata sulla stessa registrazione), nessun click; il passaggio
+44,1 kHz → Cuffie esterne a 48 kHz → 44,1 kHz durante l'ascolto riprende, e il cambio di versione resta allo
+stesso punto (5,24 s).
+
 **Non provato.** Nessuno ha usato la finestra: i pulsanti non sono stati cliccati, e non è stato visto il
 loro aspetto durante l'ascolto, né in chiaro né in scuro. I test automatici della finestra (`[gui][voice]`)
 la controllano fuori schermo, non a occhio. Restano da provare:
@@ -507,15 +518,16 @@ la controllano fuori schermo, non a occhio. Restano da provare:
 - lo stop quando fixomic non è più l'app in primo piano;
 - la chiusura della finestra durante l'ascolto;
 - le cuffie staccate fisicamente (il cambio d'uscita è stato fatto dal sistema, non con le cuffie);
-- un'uscita Bluetooth o a un'altra frequenza di campionamento;
+- un'uscita Bluetooth o AirPlay: la latenza che dichiara e il silenzio di fixomic Mic che la copre;
 - il riavvio dell'uscita quando fallisce;
 - la riga **Ascolta:** alla fine di «Impara la mia voce»: nelle prove dal vivo si è riascoltata solo una
   registrazione libera, non la lettura di 10 s;
 - il confronto a orecchio: come suona *Con fixomic Voce* rispetto a *Originale*.
 
 **Test automatici, stessa notte.** `./build/fixomic_tests` (build Debug, inclusi i casi `[hardware]`): 442
-casi e 976342 asserzioni, tutti verdi, nessuna «JUCE Assertion». `./build-asan/fixomic_tests "[voice],[preview],[gui]"`
-(AddressSanitizer): 212 casi e 845379 asserzioni, tutti verdi, nessun errore dei sanitizer. Pacchetto di release
+casi e 976342 asserzioni, tutti verdi, nessuna «JUCE Assertion»; dopo le correzioni della revisione finale
+455 casi, tutti verdi. `./build-asan/fixomic_tests "[voice],[preview],[gui]"` (AddressSanitizer): 212 casi e
+845379 asserzioni, poi 224 casi, tutti verdi, nessun errore dei sanitizer. Pacchetto di release
 con `scripts/package-release.sh`: tutti i controlli passati, zip da 8,7 MB.
 
 Questi punti sono nell'elenco dell'autore, con i comandi, in `.superpowers/PER-TE.md`.
