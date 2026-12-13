@@ -1,5 +1,9 @@
 #include "app/PreviewController.h"
 
+#include <juce_core/juce_core.h>
+
+#include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace fixomic {
@@ -14,6 +18,11 @@ bool playable(const std::shared_ptr<const voice::Recording>& recording) {
 }
 
 } // namespace
+
+int PreviewController::unmuteDelayMs(double latencySeconds) {
+    const double latency = std::isfinite(latencySeconds) ? std::clamp(latencySeconds, 0.0, kMaxLatencySeconds) : 0.0;
+    return std::max(kUnmuteDelayMs, static_cast<int>(std::ceil(latency * 1000.0)) + kLatencyMarginMs);
+}
 
 PreviewController::PreviewController(std::unique_ptr<voice::PreviewSink> sink, Hooks hooks)
     : sink_(std::move(sink)), hooks_(std::move(hooks)) {
@@ -45,6 +54,7 @@ void PreviewController::toggle(voice::VoiceProcessor& processor, voice::PreviewV
     }
 
     if (!playable(processor.recording())) return; // nothing to play: nothing changes, nothing is muted
+    if (!canStart()) return;                      // a Voce captures: nothing starts, nothing is muted
 
     if (player_) {
         // Another processor, or the same one that is fading out: it starts once the output is silent.
@@ -77,6 +87,10 @@ voice::PreviewState PreviewController::state(const voice::VoiceProcessor& proces
     return state;
 }
 
+bool PreviewController::canStart() const {
+    return !(hooks_.anyCapturing && hooks_.anyCapturing());
+}
+
 void PreviewController::forget(const voice::VoiceProcessor& processor) {
     if (pending_ && pending_->processor == &processor) pending_.reset();
     if (player_ && processor_ == &processor) endPlayback();
@@ -88,8 +102,10 @@ void PreviewController::appActiveChanged(bool active) {
 
 void PreviewController::startPlayback(voice::VoiceProcessor& processor, voice::PreviewVersion version) {
     auto recording = processor.recording();
-    if (!playable(recording)) {
-        scheduleRelease(); // the silence may be on already (a start that waited)
+    // The silence may be on already (a start that waited): a recording that went, or a Voce that began
+    // to capture while the one before fades out, gives it back.
+    if (!playable(recording) || !canStart()) {
+        scheduleRelease();
         return;
     }
     const double sampleRate = recording->sampleRate;
@@ -108,12 +124,16 @@ void PreviewController::startPlayback(voice::VoiceProcessor& processor, voice::P
     // player stays alive until the sink has stopped (endPlayback()).
     voice::PreviewPlayer* const raw = player.get();
     if (!sink_->start(sampleRate, [raw](float* mono, int n) { raw->render(mono, n); })) {
+        juce::Logger::writeToLog("PreviewController: the output did not start, so nothing is played");
         scheduleRelease(); // `player` goes at the end of this scope: nothing ever rendered it
         return;
     }
+    latencySeconds_ = sink_->outputLatencySeconds(); // the output it started on; read again as it stops
     player_ = std::move(player);
     processor_ = &processor;
     stopping_ = false;
+    progressPosition_ = player_->positionSeconds();
+    progressAt_ = Clock::now();
     updateTimer();
 }
 
@@ -125,6 +145,9 @@ void PreviewController::beginStop() {
 }
 
 void PreviewController::endPlayback() {
+    // The output as it is now, not as it was at the start: the system moves the audio to another device
+    // (Bluetooth, AirPlay) by itself. A sink that has stopped can no longer say: what it said last stands.
+    if (sink_->isRunning()) latencySeconds_ = sink_->outputLatencySeconds();
     sink_->stop();   // synchronous: after it the output never calls the Render again...
     player_.reset(); // ...so the player, and the recording it holds, can go (the message thread)
     processor_ = nullptr;
@@ -144,13 +167,27 @@ void PreviewController::sinkStopped() {
     if (player_) endPlayback();
 }
 
+bool PreviewController::stalled(Clock::time_point now) {
+    const double position = player_->positionSeconds();
+    if (!juce::exactlyEqual(position, progressPosition_)) {
+        progressPosition_ = position;
+        progressAt_ = now;
+        return false;
+    }
+    return now - progressAt_ >= std::chrono::milliseconds(kStallBoundMs);
+}
+
 void PreviewController::timerCallback() {
+    const auto now = Clock::now();
     if (player_) {
         // A stop is over when the output has made the player silent; but a stalled output never will,
-        // and one that went away has nothing more to render.
+        // and one that went away has nothing more to render. The same goes for one that plays: if its
+        // position does not move it renders nothing (coreaudiod restarted, the Mac slept), whatever it
+        // says. A stop has its own bound.
         const bool silent = !player_->isPlaying();
-        const bool overdue = stopping_ && Clock::now() >= stopDeadline_;
-        if (silent || overdue || !sink_->isRunning()) endPlayback();
+        const bool overdue = stopping_ && now >= stopDeadline_;
+        const bool stuck = !stopping_ && stalled(now);
+        if (silent || overdue || stuck || !sink_->isRunning()) endPlayback();
     }
     if (!player_ && releaseAt_ && Clock::now() >= *releaseAt_) setMuted(false);
     updateTimer();
@@ -160,12 +197,13 @@ void PreviewController::setMuted(bool muted) {
     releaseAt_.reset(); // on: a release in waiting is off; off: it has happened
     if (muted_ == muted) return;
     muted_ = muted;
+    if (!muted) latencySeconds_ = 0.0; // what drained is gone; the next playback reads its own
     if (hooks_.mute) hooks_.mute(muted);
 }
 
 void PreviewController::scheduleRelease() {
     if (!muted_) return;
-    releaseAt_ = Clock::now() + std::chrono::milliseconds(kUnmuteDelayMs);
+    releaseAt_ = Clock::now() + std::chrono::milliseconds(unmuteDelayMs(latencySeconds_));
     updateTimer();
 }
 

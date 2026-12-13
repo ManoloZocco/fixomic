@@ -20,18 +20,28 @@ namespace fixomic {
 //
 // A playback is a voice::PreviewPlayer (a new one for every start, never started again while the output
 // could render it) whose render() is what the PreviewSink pulls. The sequence, all on the message thread:
-//   - toggle(): mute(true), then the player is created and the sink started;
+//   - toggle(): the player is created and prepared (nothing can render it yet), then mute(true), then the
+//     sink is started: not a sample of the output reaches fixomic Mic before the silence is on;
 //   - stop(): the player is asked to fade out (10 ms); once the output has made it silent (the timer
-//     sees isPlaying() false) the sink is stopped, the player destroyed and, kUnmuteDelayMs after the
-//     sink stopped, mute(false). The delay lets what the output still holds drain away first;
+//     sees isPlaying() false) the sink is stopped, the player destroyed and, unmuteDelayMs() after the
+//     sink stopped, mute(false). The delay lets what the output still holds drain away first: the time
+//     the output takes to bring a sample to the air (the sink's outputLatencySeconds(), read as the sink
+//     stops, from the device it is on then) plus a margin, never less than kUnmuteDelayMs. A Bluetooth or
+//     AirPlay speaker keeps playing long after the last sample left the Render;
 //   - previewing() is true from the first toggle() until that mute(false).
 // The sink stops before the player is destroyed, and the player (which holds the last reference to the
 // recording) is only ever created and destroyed on the message thread: the Render handed to the sink
 // holds nothing but a pointer to the player, so no 30 s buffer is freed on the output's thread.
 //
 // What ends a playback is not left to the player alone: the sink saying it stopped by itself
-// (onStopped), the sink no longer running, or a stop that has not finished kStopBoundMs after it was
-// asked for (a stalled output never renders the fade) all stop the sink and lift the silence anyway.
+// (onStopped), the sink no longer running, a stop that has not finished kStopBoundMs after it was
+// asked for (a stalled output never renders the fade), or an output that has stopped rendering without
+// saying so (coreaudiod restarted, the Mac slept: the player's position has not moved for kStallBoundMs)
+// all stop the sink and lift the silence anyway. The bound on a stop is about the sink confirming it;
+// the release delay comes after it, whatever the latency.
+//
+// Nothing starts while a fixomic Voce learns or records (Hooks::anyCapturing): the microphone is what
+// they listen to, and the silence the preview keeps on fixomic Mic is no time to record.
 //
 // One recording plays at a time. Asking for another processor while one plays fades the first out,
 // stops the sink once it is silent and then starts the new one, with the silence kept on throughout. The
@@ -48,10 +58,20 @@ public:
         std::function<void(bool muted)> mute;
         // Whether an app is reading fixomic Mic now (the editor tells the user they are not heard).
         std::function<bool()> callListening;
+        // Whether any fixomic Voce learns or records. Null: none does.
+        std::function<bool()> anyCapturing;
     };
 
-    static constexpr int kUnmuteDelayMs = 100; // from the sink stopping to mute(false)
+    static constexpr int kUnmuteDelayMs = 100; // the least from the sink stopping to mute(false)
+    static constexpr int kLatencyMarginMs = 50; // on top of the output's latency (see unmuteDelayMs)
     static constexpr int kStopBoundMs = 500;   // how long a stop may take to fade out before it is forced
+    static constexpr int kStallBoundMs = 1000; // how long a playing output may go without rendering
+    // A latency beyond this is taken for a wrong reading: the silence must never be held for it.
+    static constexpr double kMaxLatencySeconds = 5.0;
+
+    // From the sink stopping to mute(false): max(kUnmuteDelayMs, latency + kLatencyMarginMs). Anything
+    // that is not a latency (negative, NaN) counts as 0; more than kMaxLatencySeconds as that.
+    static int unmuteDelayMs(double latencySeconds);
 
     // `sink` must not be null. The controller takes over its onStopped.
     PreviewController(std::unique_ptr<voice::PreviewSink> sink, Hooks hooks);
@@ -65,6 +85,8 @@ public:
     // `playing` is false as soon as a stop is asked for, though the output is still fading out; it is
     // true for a processor that waits for the one fading out to go.
     voice::PreviewState state(const voice::VoiceProcessor&) const override;
+    // False while any fixomic Voce learns or records (Hooks::anyCapturing): toggle() then starts nothing.
+    bool canStart() const override;
 
     // The processor is about to be destroyed: if it plays (or waits to), the output stops at once,
     // without the fade, and the player is gone when this returns. The silence is lifted after the delay.
@@ -89,6 +111,7 @@ private:
     void timerCallback() override;
     void startPlayback(voice::VoiceProcessor&, voice::PreviewVersion);
     void beginStop();     // asks the player to fade out, once
+    bool stalled(Clock::time_point now); // the playing player has not moved for kStallBoundMs
     void endPlayback();   // stops the sink, destroys the player, then starts what waited or schedules the release
     void sinkStopped();   // PreviewSink::onStopped
     void setMuted(bool);  // hooks.mute on a change; true cancels a release in waiting
@@ -107,6 +130,12 @@ private:
     std::optional<Pending> pending_;                   // starts when player_ is gone; only while stopping_
     bool muted_ = false;                               // mute(true) called, mute(false) not yet
     std::optional<Clock::time_point> releaseAt_;       // when mute(false) is due; only without a player
+    // The output's latency as the sink reported it when it started and again just before it stopped; 0
+    // until it ran, and again once the silence is lifted. Sets the delay of the next release.
+    double latencySeconds_ = 0.0;
+    // The watchdog's: where the player's position was when it was last seen to move, and when.
+    double progressPosition_ = 0.0;
+    Clock::time_point progressAt_;
 };
 
 } // namespace fixomic

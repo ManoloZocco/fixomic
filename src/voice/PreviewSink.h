@@ -26,6 +26,13 @@ public:
 
     virtual bool isRunning() const = 0;
 
+    // How long a sample takes from the Render to the air: the output device's latency (its own, its
+    // safety offset, its buffer and its stream's), read from the device the output is using at this
+    // moment, not the one it started on (the system moves the audio between outputs by itself). Zero when
+    // it is not running or cannot be read; a sink with nothing to report keeps the default. Message
+    // thread only, never from the Render: it may allocate. The controller reads it as it stops the sink.
+    virtual double outputLatencySeconds() const { return 0.0; }
+
     // Called on the message thread, once, when the output has stopped by itself (the output device
     // went away and the sink could not move to the new one). isRunning() is false by then.
     std::function<void()> onStopped;

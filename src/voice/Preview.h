@@ -28,6 +28,10 @@ public:
     // Ends the playback, whoever's it is. Nothing when none plays.
     virtual void stop() = 0;
     virtual PreviewState state(const VoiceProcessor&) const = 0;
+    // Whether toggle() would start something now: false while any fixomic Voce learns or records, since
+    // the preview would silence fixomic Mic under it. The editor greys out its listen buttons then; the
+    // decision is the implementation's, not the editor's.
+    virtual bool canStart() const { return true; }
 };
 
 // The one the app has registered, or nullptr: the editor's preview buttons are disabled then. Message

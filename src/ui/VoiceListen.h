@@ -29,7 +29,8 @@ juce::String previewWarning(bool callListening);
 // off when it is. The two buttons are the push button's, with a play triangle that becomes a stop
 // square (and the pressed look) on the version that plays; the one that plays stops when clicked
 // again, the other switches to its version at the same point. They are disabled while no preview is
-// registered (voice::preview() is nullptr) and while a Learn or a recording captures. Used in the
+// registered (voice::preview() is nullptr) and while the preview cannot start (Preview::canStart(): a
+// Learn or a recording captures, in this fixomic Voce or another), or this one captures. Used in the
 // window of fixomic Voce: after Learn (the before and after of the reading) and in "Prova la tua
 // voce". Message thread only.
 class ListenRow final : public juce::Component {

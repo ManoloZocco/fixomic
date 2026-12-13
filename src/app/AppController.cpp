@@ -178,6 +178,8 @@ PreviewController::Hooks AppController::previewHooks() {
             previewSilenceProbe_(muted, graph_.previewMuteRequestedForTesting(), backend_.ownPlaybackActiveForTesting());
     };
     hooks.callListening = [this] { return appDemand_; };   // an app reads fixomic Mic: it hears the silence
+    // A Learn or a recording listens to the microphone, and fixomic Mic is silent while the preview plays.
+    hooks.anyCapturing = [this] { return voice::anyVoiceCapturing(voice::voiceProcessors(chain_)); };
     return hooks;
 }
 
@@ -224,6 +226,9 @@ void AppController::rememberInputName() {
 
 void AppController::handleServiceRestart() {
     ++serviceRestarts_;
+    // The preview's output died with the old coreaudiod and may never render or say so again: end it,
+    // so that fixomic Mic is not left silent (the controller forces a stop the output does not finish).
+    preview_.stop();
     // The watchers are left alone: the HAL client registers them again with the new coreaudiod by
     // itself (measured, docs/notes/aggregate.md); removing and adding them here raced with that and
     // once left this process with a device list that no longer changed.

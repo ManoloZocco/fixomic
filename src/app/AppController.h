@@ -68,8 +68,10 @@ struct EngineSnapshot;
 // plays fixomic Mic is silent (ProcessingGraph::setPreviewMute) and the backend does not mistake
 // fixomic's own sound for a silent system audio tap (MacEngineBackend::setOwnPlaybackActive); the panel
 // says so (EngineSnapshot::previewing). It stops when a Voce starts to capture, when fixomic leaves
-// the foreground, when the playing Voce's window is closed, and before that Voce is removed or the
-// controller goes. Closing the window of a Voce that records ends the recording (what it had is kept).
+// the foreground, when the playing Voce's window is closed, when Core Audio restarts (the output it
+// played on died with the old coreaudiod), and before that Voce is removed or the controller goes; and
+// it does not start while any Voce captures (the editor's listen buttons are off then). Closing the
+// window of a Voce that records ends the recording (what it had is kept).
 //
 // Config: config() is the single source of truth, also for the engine backend. It is saved 1 s
 // after the last change (settings, chain structure, bypass, plugin state, an editor closed; at most
@@ -135,6 +137,8 @@ public:
     // Whether the engine is asked to keep the microphone open: something reads fixomic Mic, or a
     // fixomic Voce learns or records (as of the last tick).
     bool engineDemand() const;
+    // tests: what happens when coreaudiod has restarted (the notification itself cannot be sent).
+    void serviceRestartedForTesting() { handleServiceRestart(); }
 
     // ---- config ------------------------------------------------------------------------------
     const Config& config() const;

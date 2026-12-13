@@ -962,7 +962,9 @@ TEST_CASE("The app keeps the microphone open while Voce records and tells it why
     auto* v = voiceAt(app, 0);
     REQUIRE(v != nullptr);
     pumpUntil([] { return false; }, 300);   // whatever the additions queued
-    REQUIRE_FALSE(app.engineDemand());
+    // An app that reads fixomic Mic during the run (a call, a recorder) is a demand of its own: these
+    // cases measure the demand a Voce makes, which they cannot tell from that.
+    if (app.engineDemand()) SKIP("an app is reading fixomic Mic");
 
     SECTION("a recording is demand, like Learn, until it ends") {
         v->startRecording();
@@ -1163,6 +1165,67 @@ TEST_CASE("Closing the window of a Voce stops what it plays and ends what it rec
     }
 }
 
+TEST_CASE("The app does not play the preview while any Voce captures", "[gui][voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    AppDir tmp;
+    SinkLog sink;
+    AppController app(tmp.options(sink));
+    app.updateConfig([](fixomic::Config& c) {
+        c.inputDeviceUid = "no-such-mic";   // not a real device: nothing opens
+        c.inputDeviceName = "Microfono finto";
+    });
+    REQUIRE(app.addPlugin(VoiceProcessor::description()).isEmpty());
+    REQUIRE(app.addPlugin(VoiceProcessor::description()).isEmpty());
+    auto* first = voiceAt(app, 0);
+    auto* second = voiceAt(app, 1);
+    REQUIRE(first != nullptr);
+    REQUIRE(second != nullptr);
+    REQUIRE(first != second);
+    recordTone(*second);
+    REQUIRE(preview() != nullptr);
+    CHECK(preview()->canStart());
+
+    // The other Voce learns: the one with the recording may not be played, whatever its own state says.
+    first->startLearn();
+    REQUIRE(first->isCapturing());
+    REQUIRE_FALSE(second->isCapturing());
+    CHECK_FALSE(preview()->canStart());
+    preview()->toggle(*second, PreviewVersion::original);
+    CHECK_FALSE(sink.running);
+    CHECK(sink.starts == 0);
+    CHECK_FALSE(preview()->state(*second).playing);
+    CHECK_FALSE(app.engineSnapshot().previewing);   // fixomic Mic was not silenced for nothing
+    CHECK(tmp.silence.empty());
+
+    first->cancelLearn();
+    REQUIRE_FALSE(first->isCapturing());
+    CHECK(preview()->canStart());
+    preview()->toggle(*second, PreviewVersion::original);
+    CHECK(sink.running);
+    CHECK(preview()->state(*second).playing);
+}
+
+TEST_CASE("A Core Audio restart ends the preview: its output died with the old coreaudiod", "[gui][voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    AppDir tmp;
+    SinkLog sink;
+    AppController app(tmp.options(sink));
+    REQUIRE(app.addPlugin(VoiceProcessor::description()).isEmpty());
+    auto* v = voiceAt(app, 0);
+    REQUIRE(v != nullptr);
+    recordTone(*v);
+    preview()->toggle(*v, PreviewVersion::original);
+    REQUIRE(preview()->state(*v).playing);
+    REQUIRE(app.engineSnapshot().previewing);
+
+    app.serviceRestartedForTesting();
+    // At once, as for any stop; the output then never renders its fade, and the bounds end the rest.
+    CHECK_FALSE(preview()->state(*v).playing);
+    CHECK(pumpUntil([&] { return !app.engineSnapshot().previewing; }, kReleaseWaitMs));
+    CHECK_FALSE(sink.running);
+    CHECK(tmp.silence == std::vector<Silence>{kSilenceOn, kSilenceOff});
+}
+
 TEST_CASE("The app going away while the voice plays stops the output before the plugin goes", "[gui][voice]") {
     juce::ScopedJuceInitialiser_GUI gui;
     AppDir tmp;
@@ -1213,9 +1276,11 @@ public:
         state_.playing = false;
     }
     PreviewState state(const VoiceProcessor&) const override { return state_; }
+    bool canStart() const override { return canStartNow; }
 
     std::vector<std::string> log;
     PreviewState& state() { return state_; }
+    bool canStartNow = true;   // what the real one says while another Voce captures
 
 private:
     PreviewState state_;
@@ -1615,6 +1680,29 @@ TEST_CASE("The listen buttons drive the preview and show its warning", "[gui][vo
         CHECK_FALSE(voice->getToggleState());
         CHECK_FALSE(shows(editor, muteText));
         CHECK(editor.getHeight() == idleHeight);
+    }
+    SECTION("while the preview cannot start (another Voce captures) both buttons are off") {
+        FakePreview fake;
+        PreviewScope scope(&fake);
+        VoiceEditor editor(*p);
+        editor.setMaximumHeight(10000);
+        editor.refresh();
+        auto* original = visibleButton(editor, "Originale");
+        auto* voice = visibleButton(editor, "Con fixomic Voce");
+        REQUIRE(original != nullptr);
+        REQUIRE(voice != nullptr);
+        CHECK(original->isEnabled());
+        CHECK_FALSE(p->isCapturing());   // this one does not: the preview is what says no
+
+        fake.canStartNow = false;
+        editor.refresh();
+        CHECK_FALSE(original->isEnabled());
+        CHECK_FALSE(voice->isEnabled());
+
+        fake.canStartNow = true;
+        editor.refresh();
+        CHECK(original->isEnabled());
+        CHECK(voice->isEnabled());
     }
     SECTION("without a preview both buttons are off") {
         VoiceEditor editor(*p);

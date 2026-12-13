@@ -147,8 +147,10 @@ void ListenRow::refresh(voice::VoiceProcessor& processor) {
 
     original_->setPlaying(playing && state.version == voice::PreviewVersion::original);
     voice_->setPlaying(playing && state.version == voice::PreviewVersion::voice);
-    // Never while Learn or a recording captures: the preview would silence fixomic Mic under it.
-    const bool enabled = preview != nullptr && !processor.isCapturing();
+    // Never while Learn or a recording captures, in this plugin or another one: the preview would silence
+    // fixomic Mic under it. Whether it can start is the preview's to say; this plugin's own capture is
+    // known here, before the app's next tick.
+    const bool enabled = preview != nullptr && !processor.isCapturing() && preview->canStart();
     original_->setEnabled(enabled);
     voice_->setEnabled(enabled);
 
