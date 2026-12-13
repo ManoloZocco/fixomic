@@ -1,8 +1,13 @@
 #include "platform/mac/PreviewOutput.h"
 
+#include "platform/mac/CoreAudioDevices.h"
+#include "platform/mac/RenderBuffer.h"
 #include "voice/FadeIn.h"
 
 #import <AVFoundation/AVFoundation.h>
+#import <AudioToolbox/AudioToolbox.h>
+
+#include <juce_core/juce_core.h>
 
 #include <atomic>
 #include <chrono>
@@ -51,7 +56,11 @@ void silenceRender(std::atomic<bool>& active, std::atomic<int>& inFlight)
 // a post from another thread waits for the main queue to run our observer), and a caller's stop() or the
 // destructor can run just as that post is waiting on the main thread. So the main thread never holds the
 // last reference. The engine has been stopped by the caller.
-void releaseLater(AVAudioEngine* __strong& engine, AVAudioSourceNode* __strong& source)
+//
+// `session` is what the render block points to: it is kept alive by the release block, and only goes after
+// the engine and the source node have, so a render call that outlived [engine stop] still finds it.
+void releaseLater(AVAudioEngine* __strong& engine, AVAudioSourceNode* __strong& source,
+                  std::shared_ptr<void> session)
 {
     CFTypeRef engineRef = nullptr;
     CFTypeRef sourceRef = nullptr;
@@ -66,7 +75,21 @@ void releaseLater(AVAudioEngine* __strong& engine, AVAudioSourceNode* __strong& 
           CFRelease(sourceRef);
       if (engineRef != nullptr)
           CFRelease(engineRef);
+      // `session` is released when this block is, after the two above.
+      (void)session;
     });
+}
+
+// Says in the log why the engine could not (re)start. Message thread: it allocates.
+void logEngineFailure(const char* what, NSError* error)
+{
+    juce::String detail = "no error given";
+    if (error != nil) {
+        NSString* text = [NSString stringWithFormat:@"%@ (%@ %ld)", error.localizedDescription, error.domain,
+                                                    static_cast<long>(error.code)];
+        detail = juce::String::fromUTF8(text.UTF8String);
+    }
+    juce::Logger::writeToLog(juce::String("PreviewOutput: ") + what + ": " + detail);
 }
 
 } // namespace
@@ -102,22 +125,21 @@ bool PreviewOutput::start(double sampleRate, Render render)
         initWithFormat:format
            renderBlock:^OSStatus(BOOL* isSilence, const AudioTimeStamp* timestamp, AVAudioFrameCount frameCount,
                                  AudioBufferList* outputData) {
-             if (outputData->mNumberBuffers == 0)
+             const auto bytes = static_cast<std::size_t>(frameCount) * sizeof(float);
+             float* const mono = monoOutputBuffer(outputData, frameCount);
+             if (mono == nullptr) {   // nowhere to write: whatever there is was zeroed
+                 *isSilence = YES;
                  return noErr;
-             auto& buffer = outputData->mBuffers[0];
-             const auto bytes = static_cast<UInt32>(frameCount * sizeof(float));
-             if (buffer.mData == nullptr || buffer.mDataByteSize < bytes)
-                 return noErr;
+             }
 
              raw->inFlight.fetch_add(1);
              if (raw->active.load()) {
-                 auto* mono = static_cast<float*>(buffer.mData);
                  raw->render(mono, static_cast<int>(frameCount));
                  const bool timeValid = timestamp != nullptr && (timestamp->mFlags & kAudioTimeStampSampleTimeValid) != 0;
                  raw->fadeIn.process(mono, static_cast<int>(frameCount),
                                      timeValid ? timestamp->mSampleTime : 0.0, timeValid);
              } else {
-                 std::memset(buffer.mData, 0, bytes);
+                 std::memset(mono, 0, bytes);
                  *isSilence = YES;
              }
              raw->inFlight.fetch_sub(1);
@@ -129,9 +151,10 @@ bool PreviewOutput::start(double sampleRate, Render render)
     session->active.store(true);
     NSError* error = nil;
     if (![session->engine startAndReturnError:&error]) {
+        logEngineFailure("the engine cannot start", error);
         silenceRender(session->active, session->inFlight);
         [session->engine stop];
-        releaseLater(session->engine, session->source);
+        releaseLater(session->engine, session->source, session);
         return false;
     }
     session->running.store(true);
@@ -165,7 +188,25 @@ void PreviewOutput::stop()
     // Our own guard first: AVAudioEngine's stop is not documented to wait for the render thread.
     silenceRender(session->active, session->inFlight);
     [session->engine stop];
-    releaseLater(session->engine, session->source);
+    releaseLater(session->engine, session->source, session);
+}
+
+double PreviewOutput::outputLatencySeconds() const
+{
+    if (session_ == nullptr || !session_->running.load())
+        return 0.0;
+    // The device the engine's output unit is using now: the system moves the audio to another output by
+    // itself, without telling us, so neither the default output nor the one it started on is certain.
+    AudioUnit unit = session_->engine.outputNode.audioUnit;
+    if (unit == nullptr)
+        return 0.0;
+    AudioObjectID device = kAudioObjectUnknown;
+    UInt32 size = sizeof(device);
+    if (AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, &size)
+            != noErr
+        || device == kAudioObjectUnknown)
+        return 0.0;
+    return deviceOutputLatencySeconds(device).value_or(0.0);
 }
 
 void PreviewOutput::handleConfigurationChange(const std::shared_ptr<Session>& session)
@@ -176,13 +217,14 @@ void PreviewOutput::handleConfigurationChange(const std::shared_ptr<Session>& se
     if (session->engine.isRunning)
         return;
 
+    NSError* error = nil;   // stays nil when the test seam makes the restart fail without trying it
     if (!session->restartFails) {
-        NSError* error = nil;
         [session->engine prepare];
         // The restarted engine's timeline jumps, which the render block turns into a fade-in.
         if ([session->engine startAndReturnError:&error])
             return;
     }
+    logEngineFailure("the engine cannot restart on the new output", error);
 
     // It cannot play on the new output: stop for good, then say so, once. onStopped may destroy this.
     // stop() hands the engine to a background queue: it is not freed inside this handler.

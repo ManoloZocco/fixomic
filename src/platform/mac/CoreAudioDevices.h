@@ -64,6 +64,15 @@ std::optional<InputVolume> inputVolume(AudioObjectID device, AudioObjectProperty
 // Sets it (`scalar` clamped to 0..1). False when the HAL refused it.
 bool setInputVolume(AudioObjectID device, AudioObjectPropertyElement element, float scalar);
 
+// ---- output latency ----------------------------------------------------------------------------
+
+// How long a sample written to `device`'s output takes to come out of it: its own latency, its safety
+// offset, its buffer and its (largest) output stream's latency, over its nominal sample rate. What the
+// device says about itself: the latency of a Bluetooth or AirPlay speaker is as true as the device makes
+// it. nullopt when the device is gone or states no sample rate. A handful of HAL queries: never from a
+// real-time thread.
+std::optional<double> deviceOutputLatencySeconds(AudioObjectID device);
+
 // RAII wrapper around AudioObjectAddPropertyListenerBlock. The callback runs on the main queue
 // and never after the watcher has been destroyed (destroy it on the main thread). The HAL calls the
 // listener on a private serial queue that forwards to the main queue, so destroying a watcher never

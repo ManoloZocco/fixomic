@@ -5,6 +5,7 @@
 #include "platform/mac/LoginItem.h"
 #include "platform/mac/Permissions.h"
 #include "platform/mac/PreviewOutput.h"
+#include "platform/mac/RenderBuffer.h"
 #include "platform/mac/TapSilenceWatch.h"
 #include "voice/FadeIn.h"
 
@@ -12,8 +13,10 @@
 
 #include <sys/xattr.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <thread>
 #include <utility>
@@ -498,8 +501,21 @@ TEST_CASE("PreviewOutput restarts on the new output after a configuration change
     REQUIRE(stopped == 0);   // stop() by the caller never calls onStopped
 }
 
+namespace {
+
+// What juce::Logger was asked to write while it lives.
+struct LogCapture final : juce::Logger {
+    LogCapture() { juce::Logger::setCurrentLogger(this); }
+    ~LogCapture() override { juce::Logger::setCurrentLogger(nullptr); }
+    void logMessage(const juce::String& message) override { messages.add(message); }
+    juce::StringArray messages;
+};
+
+} // namespace
+
 TEST_CASE("PreviewOutput stops and says so once when it cannot restart", "[mac][preview]")
 {
+    LogCapture log;
     std::atomic<int> calls{0};
     int stopped = 0;
     bool runningInCallback = true;
@@ -521,6 +537,9 @@ TEST_CASE("PreviewOutput stops and says so once when it cannot restart", "[mac][
     REQUIRE(stopped == 1);
     REQUIRE_FALSE(runningInCallback);
     REQUIRE_FALSE(output.isRunning());
+    // Why it stopped is in the log, not only in the user's silence.
+    REQUIRE(log.messages.size() == 1);
+    REQUIRE(log.messages[0].startsWith("PreviewOutput: the engine cannot restart on the new output"));
 
     const int atStop = calls.load();
     pumpMainQueue(0.3, [] { return false; });
@@ -596,7 +615,33 @@ TEST_CASE("TimelineJumpDetector flags a jump of the sample time, forward or back
     REQUIRE_FALSE(detector.advance(30480.0, true, 480));  // continuous again after it
     REQUIRE(detector.advance(2820.0, true, 480));         // backward jump
     REQUIRE_FALSE(detector.advance(3300.0, true, 480));
-    REQUIRE(detector.advance(3300.0 + 481.0, true, 480)); // one frame off is a jump
+    REQUIRE(detector.advance(3300.0 + 480.0 + 2820.0, true, 480));   // the smallest jump seen live
+}
+
+TEST_CASE("TimelineJumpDetector lets a sample-rate converter's jitter through and flags what is beyond it",
+          "[preview][fade]")
+{
+    // A converter in the path may stamp every buffer a few frames off. Restarting the ramp on each would
+    // be a buzz over the whole playback.
+    REQUIRE(voice::TimelineJumpDetector::kTolerance == 32.0);
+    for (const double offset : {-33.0, -32.0, -31.0, -1.0, 0.0, 1.0, 31.0, 32.0, 33.0}) {
+        voice::TimelineJumpDetector detector;
+        REQUIRE_FALSE(detector.advance(10000.0, true, 480));   // expects 10480
+        const bool jumped = detector.advance(10480.0 + offset, true, 480);
+        INFO("offset " << offset);
+        REQUIRE(jumped == (std::abs(offset) > 32.0));
+    }
+
+    // Every buffer stamped 31 frames off the one expected after the one before, early and late, over a
+    // long stretch: never a jump.
+    voice::TimelineJumpDetector detector;
+    double time = 5000.0;
+    bool any = false;
+    for (int i = 0; i < 200; ++i) {
+        any = any || detector.advance(time, true, 480);
+        time += 480.0 + (i % 2 == 0 ? 31.0 : -31.0);
+    }
+    REQUIRE_FALSE(any);
 }
 
 TEST_CASE("TimelineJumpDetector ignores a timestamp without a valid sample time", "[preview][fade]")
@@ -648,6 +693,112 @@ TEST_CASE("RenderFadeIn ramps the first buffer after a jump from 0 to full level
     std::fill(signal.begin(), signal.end(), 1.0f);
     fade.process(signal.data(), kBuffer, 0.0, false);
     REQUIRE(signal[0] == Catch::Approx(256.0f / 480.0f));   // went on where it was
+}
+
+TEST_CASE("RenderFadeIn does not ramp buffers whose timestamps jitter by a few frames", "[preview][fade]")
+{
+    voice::RenderFadeIn fade;
+    constexpr int kBuffer = 256;
+    std::vector<float> signal(kBuffer);
+    double time = 100.0;
+    for (int i = 0; i < 40; ++i) {
+        std::fill(signal.begin(), signal.end(), 1.0f);
+        fade.process(signal.data(), kBuffer, time, true);
+        REQUIRE(signal == std::vector<float>(kBuffer, 1.0f));
+        time += kBuffer + (i % 2 == 0 ? 20.0 : -20.0);   // each stamp off the expected one by 20 frames
+    }
+}
+
+TEST_CASE("monoOutputBuffer hands out the buffer, or zeroes what it cannot hand out", "[preview][mac]")
+{
+    // A list of one buffer, as the mono source node's block gets it.
+    struct OneBuffer {
+        AudioBufferList list;
+    };
+    OneBuffer storage{};
+    storage.list.mNumberBuffers = 1;
+    std::vector<float> samples(64, 0.7f);
+
+    SECTION("a buffer that holds the frames is handed out untouched")
+    {
+        storage.list.mBuffers[0].mData = samples.data();
+        storage.list.mBuffers[0].mDataByteSize = static_cast<UInt32>(samples.size() * sizeof(float));
+        REQUIRE(mac::monoOutputBuffer(&storage.list, 64) == samples.data());
+        REQUIRE(mac::monoOutputBuffer(&storage.list, 10) == samples.data());
+        REQUIRE(samples == std::vector<float>(64, 0.7f));
+    }
+    SECTION("a buffer shorter than the frames asked for is zeroed whole, and not handed out")
+    {
+        storage.list.mBuffers[0].mData = samples.data();
+        storage.list.mBuffers[0].mDataByteSize = 32 * sizeof(float);   // 32 of the 64 floats
+        REQUIRE(mac::monoOutputBuffer(&storage.list, 64) == nullptr);
+        REQUIRE(std::all_of(samples.begin(), samples.begin() + 32, [](float v) { return v == 0.0f; }));
+        REQUIRE(std::all_of(samples.begin() + 32, samples.end(), [](float v) { return v == 0.7f; }));   // not past its size
+    }
+    SECTION("a buffer without data is not touched, and not handed out")
+    {
+        storage.list.mBuffers[0].mData = nullptr;
+        storage.list.mBuffers[0].mDataByteSize = 64 * sizeof(float);
+        REQUIRE(mac::monoOutputBuffer(&storage.list, 64) == nullptr);
+    }
+    SECTION("a list without buffers, or none at all, is not handed out")
+    {
+        storage.list.mNumberBuffers = 0;
+        REQUIRE(mac::monoOutputBuffer(&storage.list, 64) == nullptr);
+        REQUIRE(mac::monoOutputBuffer(nullptr, 64) == nullptr);
+    }
+}
+
+TEST_CASE("PreviewOutput reports the latency of the device it plays on, and none when it does not", "[mac][preview]")
+{
+    std::atomic<int> calls{0};
+    mac::PreviewOutput output;
+    REQUIRE(output.outputLatencySeconds() == 0.0);   // nothing runs
+
+    REQUIRE(output.start(48000.0, [&](float* mono, int n) {
+        writeSilence(mono, n);
+        ++calls;
+    }));
+    pumpMainQueue(1.0, [&] { return calls.load() > 0; });
+
+    // Asked of the device the engine is on: whatever it is, its buffer alone is a few milliseconds, and
+    // no real output is seconds late.
+    const double latency = output.outputLatencySeconds();
+    REQUIRE(latency > 0.0005);
+    REQUIRE(latency < 3.0);
+    // Read again, not kept: the same device says the same.
+    REQUIRE(output.outputLatencySeconds() == Catch::Approx(latency));
+
+    output.stop();
+    REQUIRE(output.outputLatencySeconds() == 0.0);
+}
+
+TEST_CASE("PreviewOutput keeps what the render block points to until the engine has been released", "[mac][preview]")
+{
+    // The Render lives in the session the render block points to. It must go with the session, which
+    // the release block drops after the engine and the source node, on its own queue: not at the end of
+    // stop(), on the caller's thread, while a render call that outlived [engine stop] could still reach it.
+    struct Token {
+        explicit Token(std::atomic<int>& state) : state_(state) {}
+        ~Token() { state_.store([NSThread isMainThread] ? 1 : 2); }   // 1: on the main thread, 2: elsewhere
+        std::atomic<int>& state_;
+    };
+    std::atomic<int> destroyed{0};
+    std::atomic<int> calls{0};
+    mac::PreviewOutput output;
+    {
+        auto token = std::make_shared<Token>(destroyed);
+        REQUIRE(output.start(48000.0, [token, &calls](float* mono, int n) {
+            writeSilence(mono, n);
+            ++calls;
+        }));
+    }
+    pumpMainQueue(1.0, [&] { return calls.load() > 0; });
+    REQUIRE(destroyed.load() == 0);   // the session holds it
+
+    output.stop();
+    pumpMainQueue(2.0, [&] { return destroyed.load() != 0; });
+    REQUIRE(destroyed.load() == 2);
 }
 
 TEST_CASE("PreviewOutput can be destroyed while a configuration change is queued", "[mac][preview]")

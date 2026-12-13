@@ -19,8 +19,8 @@ namespace fixomic::mac {
 // engine often follows without a notification, or the engine restarted) the first 10 ms it delivers are
 // faded in from 0: the playback position is not reset, so it resumes mid-speech and would click.
 //
-// Message thread only (start, stop, isRunning, destruction). The Render runs on a Core Audio thread;
-// stop() and the destructor wait for a call in flight to return.
+// Message thread only (start, stop, isRunning, outputLatencySeconds, destruction). The Render runs on a
+// Core Audio thread; stop() and the destructor wait for a call in flight to return.
 class PreviewOutput final : public voice::PreviewSink {
 public:
     PreviewOutput();
@@ -31,6 +31,11 @@ public:
     bool start(double sampleRate, Render render) override;
     void stop() override;
     bool isRunning() const override;
+    // The latency of the device the engine's output unit is using now (kAudioOutputUnitProperty_CurrentDevice
+    // of the output node's audio unit), asked of the HAL at each call: the system moves the engine to
+    // another output without a notification, so nothing is kept from start(). See
+    // mac::deviceOutputLatencySeconds. 0 when it is not running or the device cannot be read.
+    double outputLatencySeconds() const override;
 
     // For tests: posts AVAudioEngineConfigurationChangeNotification for this output's engine from a
     // background thread, as the system does when the output changes. With `engineStopped` the engine is

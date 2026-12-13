@@ -39,8 +39,11 @@ inline int applyFadeIn(float* mono, int n, int position, int length)
 // when the engine restarts: the first buffer on the new output starts at a level the signal has mid-word.
 // Only the render thread touches it; plain members, no allocation, lock or throw.
 struct TimelineJumpDetector {
-    // Tolerance in frames: sample times are doubles that count whole frames.
-    static constexpr double kTolerance = 0.5;
+    // Tolerance in frames. A sample-rate converter in the path (an output at 44.1 kHz fed from the
+    // mixer's rate) may hand the callbacks timestamps that are off by a few frames on every buffer: that
+    // is no jump, and taking it for one would restart the ramp on every buffer, a buzz over the whole
+    // playback. The jumps seen on a real output change were 2820 to 29338 frames.
+    static constexpr double kTolerance = 32.0;
 
     // `sampleTime` is the buffer's AudioTimeStamp::mSampleTime, `valid` whether the timestamp says so
     // (kAudioTimeStampSampleTimeValid), `frames` the buffer's length. Returns true when this buffer's
