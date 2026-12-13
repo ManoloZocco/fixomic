@@ -38,6 +38,8 @@ juce::String voiceStatusText(const std::optional<voice::Measures>&, const juce::
 //     while it listens "Annulla" over the phase, its progress and, while the user reads, the
 //     sentence and the input level; once done "Fatto" / "Annulla" over the status row and the notes;
 //     failed "Riprova" / "Chiudi" over the reason, in the problem ink;
+//   "Prova la tua voce" (VoiceListen.h) under it: Registra / Stop / the listen row and "Nuova
+//     registrazione"; once Learn is done, the same listen row above Fatto / Annulla;
 //   the five modules in a column, each with its switch, its main controls (spec section 5) and an
 //     indicator (gate open or closed, the gain reduction of the compressor, de-esser and peak
 //     protection; none for the EQ); every reduction reads as a positive amount growing to the right

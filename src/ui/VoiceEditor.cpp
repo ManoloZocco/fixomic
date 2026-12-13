@@ -1,5 +1,8 @@
 #include "ui/VoiceEditor.h"
 
+#include "ui/VoiceListen.h"
+#include "voice/Preview.h"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -171,36 +174,6 @@ private:
     bool on_ = true;
     bool gateOpen_ = false;
     float reductionDb_ = 0.0f;
-};
-
-// Learn's progress: a 4 pt bar in the track step, filled in the accent, as macOS draws its progress
-// bars.
-class ProgressBar final : public juce::Component {
-public:
-    ProgressBar() {
-        setInterceptsMouseClicks(false, false);
-        setTitle("Avanzamento");
-    }
-    void setFraction(float fraction) {
-        fraction = juce::jlimit(0.0f, 1.0f, fraction);
-        if (std::abs(fraction - fraction_) < 0.002f) return;
-        fraction_ = fraction;
-        repaint();
-    }
-    void paint(juce::Graphics& g) override {
-        const auto& p = Theme::palette(*this);
-        const float h = 4.0f;
-        const auto bar = getLocalBounds().toFloat().withSizeKeepingCentre(static_cast<float>(getWidth()), h);
-        g.setColour(p.track);
-        g.fillRoundedRectangle(bar, h / 2.0f);
-        if (fraction_ > 0.0f) {
-            g.setColour(p.accent);
-            g.fillRoundedRectangle(bar.withWidth(std::max(h, bar.getWidth() * fraction_)), h / 2.0f);
-        }
-    }
-
-private:
-    float fraction_ = 0.0f;
 };
 
 // "Avanzate": a disclosure chevron at the content edge (pointing right, down when open) and the text
@@ -397,6 +370,7 @@ private:
     void updateMeters();
     void updateDimming();
     void layoutChanged();
+    void stopPreview();
     Control* find(const juce::String& id);
     const Control* find(const juce::String& id) const;
     bool moduleOn(size_t module) const;
@@ -424,6 +398,9 @@ private:
     LevelMeter level_;
     TextBlock status_{TextStyle::Caption, TextBlock::Ink::Secondary};
     TextBlock notes_{TextStyle::Caption, TextBlock::Ink::Primary};
+    std::shared_ptr<const voice::Recording> learnReading_;   // what Learn read, from when its view became done
+    ListenRow learnListen_;   // the before and after of what Learn read, above Fatto / Annulla
+    TryVoiceSection tryVoice_;
     LearnView view_ = LearnView::idle;
     bool learnShown_ = false;   // updateLearn() ran once
 
@@ -457,10 +434,12 @@ VoiceEditor::Content::Content(voice::VoiceProcessor& processor) : processor_(pro
 
     setUpPush(learn_, "Impara la mia voce");
     learn_.onClick = [this] {
-        if (processor_.isLearning())
+        if (processor_.isLearning()) {
             processor_.cancelLearn();
-        else
+        } else {
+            stopPreview();
             processor_.startLearn();
+        }
         refresh();
     };
     setUpPush(done_, "Fatto", utf8("Fatto: tieni le regolazioni di «Impara»"));
@@ -475,6 +454,7 @@ VoiceEditor::Content::Content(voice::VoiceProcessor& processor) : processor_(pro
     };
     setUpPush(retry_, "Riprova", utf8("Riprova «Impara»"));
     retry_.onClick = [this] {
+        stopPreview();
         processor_.startLearn();
         refresh();
     };
@@ -490,11 +470,14 @@ VoiceEditor::Content::Content(voice::VoiceProcessor& processor) : processor_(pro
 
     advanced_.onClick = [this] { setAdvancedOpen(advanced_.getToggleState()); };
 
-    for (juce::Component* c : std::initializer_list<juce::Component*>{&presetTitle_, &presets_, &advanced_})
+    learnListen_.onLayoutChanged = [this] { layoutChanged(); };
+    tryVoice_.onLayoutChanged = [this] { layoutChanged(); };
+
+    for (juce::Component* c : std::initializer_list<juce::Component*>{&presetTitle_, &presets_, &advanced_, &tryVoice_})
         addAndMakeVisible(c);
     for (juce::Component* c : std::initializer_list<juce::Component*>{
              &modified_, &reset_, &learn_, &done_, &undo_, &retry_, &dismiss_, &failure_, &phase_, &sentence_,
-             &progress_, &levelLabel_, &level_, &status_, &notes_})
+             &progress_, &levelLabel_, &level_, &status_, &notes_, &learnListen_})
         addChildComponent(c);
 
     buildControls();
@@ -649,6 +632,8 @@ void VoiceEditor::Content::refresh() {
     reset_.setVisible(modified);
 
     const bool learnChanged = updateLearn();
+    tryVoice_.setListenShownElsewhere(learnListen_.isVisible());
+    tryVoice_.refresh(processor_);
     updateMeters();
     updateDimming();
     if (learnChanged || modifiedChanged) layoutChanged();
@@ -675,15 +660,31 @@ bool VoiceEditor::Content::updateLearn() {
     const auto failure = view == LearnView::failed ? status.message : juce::String();
 
     // Only a change of view or of a text moves the rows below; progress and level only repaint.
+    // The before and after of the reading, once Learn is done.
+    // Only that reading: a free take made from "Prova la tua voce" meanwhile is not Learn's before and after.
+    if (view != view_) learnReading_ = view == LearnView::done ? processor_.recording() : nullptr;
+    const bool listen = view == LearnView::done && learnReading_ != nullptr && processor_.recording() == learnReading_;
     const bool changed = !learnShown_ || view != view_ || phaseText != phase_.text() || statusText != status_.text() ||
-                         notes != notes_.text() || failure != failure_.text();
+                         notes != notes_.text() || failure != failure_.text() || listen != learnListen_.isVisible();
     learnShown_ = true;
     view_ = view;
 
     const bool listening = view == LearnView::listening || view == LearnView::reading || view == LearnView::analyzing;
     learn_.setButtonText(listening ? "Annulla" : "Impara la mia voce");
+    // One capture at a time, and none while Voce gets no audio (the reason is said under Registra).
+    const auto inactiveReason = processor_.inactiveReason();
+    const bool recording = processor_.isRecording();
+    const bool canLearn = inactiveReason.isEmpty() && !recording;
+    learn_.setEnabled(listening || canLearn);
+    retry_.setEnabled(canLearn);
+    const auto blocked = !inactiveReason.isEmpty() ? inactiveReason
+                         : recording               ? utf8("Prima ferma la registrazione")
+                                                   : juce::String();
     learn_.setTooltip(listening ? juce::String()
-                                : utf8("Ripetilo se cambi microfono o se metti altri plugin prima di fixomic Voce."));
+                      : !blocked.isEmpty()
+                          ? blocked
+                          : utf8("Ripetilo se cambi microfono o se metti altri plugin prima di fixomic Voce."));
+    retry_.setTooltip(blocked);
     learn_.setTitle(listening ? utf8("Annulla «Impara»") : juce::String("Impara la mia voce"));
     learn_.setVisible(view == LearnView::idle || listening);
     done_.setVisible(view == LearnView::done);
@@ -706,6 +707,8 @@ bool VoiceEditor::Content::updateLearn() {
     status_.setVisible(view == LearnView::idle || view == LearnView::done || view == LearnView::failed);
     notes_.setText(notes);
     notes_.setVisible(notes.isNotEmpty());
+    learnListen_.setVisible(listen);
+    if (listen) learnListen_.refresh(processor_);
     return changed;
 }
 
@@ -743,6 +746,11 @@ void VoiceEditor::Content::updateDimming() {
                                                                               c.toggle.get()})
             if (part != nullptr) part->setAlpha(dimmed ? 0.45f : 1.0f);
     }
+}
+
+void VoiceEditor::Content::stopPreview() {
+    // The app's tick ends the playback too, up to 200 ms later: the first part of a take would pick it up.
+    if (auto* preview = voice::preview()) preview->stop();
 }
 
 void VoiceEditor::Content::layoutChanged() {
@@ -799,7 +807,12 @@ VoiceEditor::Content::Layout VoiceEditor::Content::layOut(int width) const {
     y += presetsHeight;
     separator();
 
-    // "Impara": one row of buttons, then what it says.
+    // "Impara": the before and after of a result, one row of buttons, then what it says.
+    if (learnListen_.isVisible()) {
+        const int h = learnListen_.heightForWidth(content);
+        place(learnListen_, {x, y, content, h});
+        y += h + 10;
+    }
     int left = x;
     for (const auto* button : {&learn_, &done_, &undo_, &retry_, &dismiss_}) {
         if (!button->isVisible()) continue;
@@ -824,6 +837,12 @@ VoiceEditor::Content::Layout VoiceEditor::Content::layOut(int width) const {
     }
     if (status_.isVisible()) text(status_, 6);
     if (notes_.isVisible()) text(notes_, 6);
+
+    // "Prova la tua voce".
+    separator();
+    const int tryHeight = tryVoice_.heightForWidth(content);
+    place(tryVoice_, {x, y, content, tryHeight});
+    y += tryHeight;
 
     // The five modules.
     for (size_t m = 0; m < modules().size(); ++m) {

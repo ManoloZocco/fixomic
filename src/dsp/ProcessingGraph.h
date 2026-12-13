@@ -61,6 +61,19 @@ public:
     // 48 kHz, as after the startup mute).
     static constexpr int kResumeFadeSamples = 960;
 
+    // Silence on request, for the replay of the recording through the speakers, which a call must not
+    // hear. The next process() calls fade the final output (bypass included) linearly to 0 over
+    // kPreviewMuteFadeSamples, and back to unity when cleared, from wherever the gain is (a flip
+    // mid-ramp reverses it without a jump). Applied after the startup mute and before the output
+    // meter; the AEC and the chain keep running underneath. Lock-free: callable from any thread, also
+    // while process() runs.
+    void setPreviewMute(bool) noexcept;
+    // True once the output gain has reached 0 (written by the audio thread, read from any thread).
+    bool previewMuted() const noexcept;
+    // Tests: the last setPreviewMute(), which previewMuted() follows only while process() runs.
+    bool previewMuteRequestedForTesting() const noexcept { return previewMute_.load(); }
+    static constexpr int kPreviewMuteFadeSamples = 480;   // 10 ms at 48 kHz
+
     Meter inputMeter, outputMeter;
 
 private:
@@ -77,14 +90,19 @@ private:
     // Startup mute request: bit 63 = pending, bits 32..62 = mute samples, bits 0..31 = fade samples.
     // One word so a request is never seen half-written; the audio thread takes it with exchange().
     std::atomic<std::uint64_t> startupRequest_{0};
+    // Preview mute: the request (any thread), and whether the gain has reached 0 (audio thread writes).
+    std::atomic<bool> previewMute_{false};
+    std::atomic<bool> previewMuted_{false};
     // Audio thread only.
     int muteLeft_ = 0;
     int fadeLength_ = 0;
     int fadePosition_ = 0;
+    int previewLevel_ = kPreviewMuteFadeSamples;   // the gain is previewLevel_ / kPreviewMuteFadeSamples
     bool aecRan_ = false;      // the AEC processed a block since prepare() (which clears both)
     bool aecPaused_ = false;   // ... and a later block skipped it: its FIFOs / APM hold old audio
     int resumeTail_ = 480;     // one AEC frame (10 ms), muted on resume after latencySamples()
     void applyStartupGain(float* left, float* right, int n) noexcept;
+    void applyPreviewMute(float* left, float* right, int n, bool muted) noexcept;
 };
 
 } // namespace fixomic

@@ -5,6 +5,7 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -19,6 +20,7 @@
 #include "dsp/PluginChain.h"
 #include "support/AllocCounter.h"
 #include "support/VoiceSignals.h"
+#include "voice/VoiceCore.h"
 #include "voice/VoiceProcessor.h"
 
 using Catch::Approx;
@@ -80,6 +82,34 @@ void process(VoiceProcessor& p, juce::AudioBuffer<float>& buffer) {
 
 void switchEverythingOff(VoiceProcessor& p) {
     for (const char* id : {"gate_on", "eq_on", "comp_on", "ess_on", "lim_on"}) userSet(p, id, 0.0f);
+}
+
+// 10 s of reading (seed 7) at -26 dBFS RMS over pink noise at -60 dBFS. reading() would add its own
+// -60 dB noise by default, so that is switched off and the noise is added here.
+std::vector<float> testReading() {
+    constexpr int n = 10 * 48000;
+    fixomic::test::Reading options;
+    options.seed = 7;
+    options.noiseDb = -200.0f;
+    auto signal = fixomic::test::reading(n, options);
+    fixomic::test::scaleToRmsDb(signal, -26.0f);
+    const auto noise = fixomic::test::pinkNoise(n, -60.0f, 1007);
+    for (int i = 0; i < n; ++i) signal[static_cast<size_t>(i)] += noise[static_cast<size_t>(i)];
+    return signal;
+}
+
+// The input through processBlock() in blocks of `block` samples; what comes out, in order.
+std::vector<float> processInBlocks(VoiceProcessor& p, const std::vector<float>& input, int block) {
+    std::vector<float> out = input;
+    juce::MidiBuffer midi;
+    const int total = static_cast<int>(out.size());
+    for (int start = 0; start < total; start += block) {
+        const int count = std::min(block, total - start);
+        float* channel[1] = {out.data() + start};
+        juce::AudioBuffer<float> view(channel, 1, count);
+        p.processBlock(view, midi);
+    }
+    return out;
 }
 
 } // namespace
@@ -708,6 +738,41 @@ TEST_CASE("Choosing a preset clears the modified flag", "[voice]") {
     CHECK(param(p, "comp_ratio") == Approx(natural.comp.ratio).margin(0.06));
 }
 
+TEST_CASE("VoiceCore gives the same output as the processor for the same input and settings", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor(48000.0, 480);
+    VoiceCore core;
+    REQUIRE(core.prepare(48000.0, 480) == p->getLatencySamples());
+    const auto input = testReading();
+    std::vector<float> viaCore = input;
+    for (int start = 0; start < static_cast<int>(input.size()); start += 480)
+        core.process(viaCore.data() + start, 480, p->currentSettings());
+    const auto viaProcessor = processInBlocks(*p, input, 480);
+    CHECK(viaCore == viaProcessor); // bit for bit
+}
+
+TEST_CASE("VoiceCore after reset() processes like a freshly prepared one", "[voice]") {
+    const auto input = testReading();
+    const VoiceSettings settings = computeSettings(PresetId::noisyRoom, nullptr, std::nullopt);
+    VoiceCore used;
+    VoiceCore fresh;
+    used.prepare(48000.0, 480);
+    fresh.prepare(48000.0, 480);
+
+    // a second of signal through `used` first, so that its state is not the prepared one
+    std::vector<float> warmUp(input.begin(), input.begin() + 48000);
+    for (int start = 0; start < 48000; start += 480) used.process(warmUp.data() + start, 480, settings);
+    used.reset();
+
+    std::vector<float> viaUsed(input.begin() + 48000, input.begin() + 2 * 48000);
+    std::vector<float> viaFresh = viaUsed;
+    for (int start = 0; start < 48000; start += 480) {
+        used.process(viaUsed.data() + start, 480, settings);
+        fresh.process(viaFresh.data() + start, 480, settings);
+    }
+    CHECK(viaUsed == viaFresh); // bit for bit
+}
+
 // Spec section 2: coefficients are recomputed only when a parameter changes. The processor hands a
 // module its parameters (which recomputes its coefficients) only when they differ from the last ones.
 TEST_CASE("The processor sets a module's parameters only when they change", "[voice]") {
@@ -804,6 +869,7 @@ namespace {
 const juce::String kNoAudio = juce::String::fromUTF8(
     "Non arriva audio a fixomic Voce: controlla il microfono e che fixomic e fixomic Voce non siano in bypass.");
 const juce::String kMicChanged = juce::String::fromUTF8("Il microfono è cambiato durante «Impara»: riprova.");
+const juce::String kTooShort = juce::String::fromUTF8("Registrazione troppo breve: almeno 1 secondo");
 
 // What Learn hears: 3 s of room noise, 10 s of reading, then half a second more of noise.
 std::vector<float> learnInput(double fs = 48000.0) {
@@ -828,6 +894,17 @@ void feed(VoiceProcessor& p, const std::vector<float>& input, size_t from, size_
         juce::AudioBuffer<float> view(buffer.getArrayOfWritePointers(), 1, n);
         p.processBlock(view, midi);
     }
+}
+
+// `seconds` of a sine at 48 kHz. 500 Hz is a whole number of periods in a block of 480 samples, so
+// every such block has the same level.
+std::vector<float> sine(double seconds, float amplitude = 0.5f, double hz = 500.0) {
+    std::vector<float> out(static_cast<size_t>(std::lround(seconds * 48000.0)));
+    for (size_t i = 0; i < out.size(); ++i) {
+        const double phase = 2.0 * std::numbers::pi * hz * static_cast<double>(i) / 48000.0;
+        out[i] = amplitude * static_cast<float>(std::sin(phase));
+    }
+    return out;
 }
 
 std::vector<float> allParams(VoiceProcessor& p) {
@@ -859,6 +936,44 @@ bool pumpMessagesUntil(const std::function<bool()>& done, int ms) {
     while (!done() && juce::Time::getMillisecondCounter() < end) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
     return done();
 }
+
+// An audio thread that plays noise through processBlock until told to stop.
+struct AudioThread {
+    VoiceProcessor& p;
+    int block;
+    std::atomic<bool> running{true};
+    std::atomic<int> blocks{0};
+    std::thread thread;
+    AudioThread(VoiceProcessor& processor, int blockSize) : p(processor), block(blockSize) {
+        thread = std::thread([this] {
+            juce::AudioBuffer<float> buffer(1, block);
+            juce::MidiBuffer midi;
+            juce::Random random(3);
+            // Filled once: the thread spends its time in processBlock, not in making noise.
+            for (int i = 0; i < block; ++i) buffer.setSample(0, i, 0.01f * (2.0f * random.nextFloat() - 1.0f));
+            while (running.load()) {
+                p.processBlock(buffer, midi);
+                blocks.fetch_add(1);
+            }
+        });
+    }
+    void waitForBlocks(int count) {
+        const int target = blocks.load() + count;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (blocks.load() < target && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+    }
+    // Waits a random fraction of a block, so the main thread does not always act at the same
+    // point of the audio thread's loop.
+    static void jitter(juce::Random& random) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(random.nextInt(300));
+        while (std::chrono::steady_clock::now() < until) {
+        }
+    }
+    void stop() {
+        running.store(false);
+        thread.join();
+    }
+};
 
 // Counts the changes of state that are not parameters, the ones PluginChain saves the config for.
 struct StateChangeCounter final : juce::AudioProcessorListener {
@@ -971,6 +1086,77 @@ TEST_CASE("Learn captures from processBlock and applies the result", "[voice]") 
         CHECK(q.currentMeasures()->speechDb == Approx(m->speechDb).margin(1e-3));
         CHECK(*q.currentMeasures()->inputVolumeDb == Approx(-10.0f));
     }
+}
+
+TEST_CASE("A successful Learn leaves its reading as the recording", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    double now = 200.0;
+    p->setClockForTesting([&now] { return now; });
+    p->setMicrophone(MicKey{"mic-a", 0}, "Mic A", std::nullopt);
+
+    // A Learn that hears nothing leaves the recording as it was: none yet...
+    p->startLearn();
+    now += 5.0;
+    p->pumpLearnForTesting();
+    REQUIRE(p->learnStatus().phase == LearnPhase::failed);
+    CHECK(p->recording() == nullptr);
+
+    // ...or the free recording kept before it.
+    p->startRecording();
+    const auto tone = sine(2.0);
+    feed(*p, tone, 0, tone.size());
+    p->stopRecording();
+    const auto earlier = p->recording();
+    REQUIRE(earlier != nullptr);
+    p->startLearn();
+    now += 5.0;
+    p->pumpLearnForTesting();
+    REQUIRE(p->learnStatus().phase == LearnPhase::failed);
+    CHECK(p->recording() == earlier);
+
+    // A successful one keeps exactly its reading: the 10 s after the 3 s of room noise, unprocessed.
+    const auto input = learnInput();
+    p->startLearn();
+    feed(*p, input, 0, input.size());
+    p->pumpLearnForTesting();
+    REQUIRE(p->learnStatus().phase == LearnPhase::done);
+    const auto reading = p->recording();
+    REQUIRE(reading != nullptr);
+    CHECK(reading != earlier);
+    CHECK(reading->sampleRate == 48000.0);
+    const std::vector<float> speech(input.begin() + 3 * 48000, input.begin() + 13 * 48000);
+    REQUIRE(reading->samples.size() == speech.size());
+    CHECK(reading->samples == speech);
+
+    SECTION("undo leaves the recording as it is") {
+        p->undoLearn();
+        CHECK(p->recording() == reading);
+    }
+    SECTION("dismissing the result leaves the recording as it is") {
+        p->cancelLearn();
+        CHECK(p->recording() == reading);
+    }
+}
+
+TEST_CASE("Learn's reading is kept at the sample rate Learn ran at", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor(44100.0);
+    double now = 300.0;
+    p->setClockForTesting([&now] { return now; });
+    p->setMicrophone(MicKey{"mic-a", 0}, "Mic A", std::nullopt);
+
+    const auto input = learnInput(44100.0);
+    p->startLearn();
+    feed(*p, input, 0, input.size());
+    p->pumpLearnForTesting();
+    REQUIRE(p->learnStatus().phase == LearnPhase::done);
+    const auto reading = p->recording();
+    REQUIRE(reading != nullptr);
+    CHECK(reading->sampleRate == 44100.0);
+    const std::vector<float> speech(input.begin() + 3 * 44100, input.begin() + 13 * 44100);
+    REQUIRE(reading->samples.size() == speech.size());
+    CHECK(reading->samples == speech);
 }
 
 TEST_CASE("Learn keeps going when the preset changes and starts afresh when asked again", "[voice]") {
@@ -1135,7 +1321,7 @@ TEST_CASE("Learn fails when no audio arrives", "[voice]") {
     }
 }
 
-TEST_CASE("Learn's own timer moves it on, and runs only while learning", "[voice]") {
+TEST_CASE("Learn's own timer moves it on, and runs only while capturing", "[voice]") {
     juce::ScopedJuceInitialiser_GUI gui;
     auto p = makeProcessor();
     double now = 0.0;
@@ -1170,6 +1356,32 @@ TEST_CASE("Learn's own timer moves it on, and runs only while learning", "[voice
     SECTION("cancelled") {
         p->startLearn();
         p->cancelLearn();
+        CHECK_FALSE(p->isLearnTimerRunningForTesting());
+    }
+    // The same timer drives a recording, and stops with it.
+    SECTION("a recording with no audio: it gives up by itself") {
+        p->startRecording();
+        CHECK(p->isLearnTimerRunningForTesting());
+        now += kLearnAudioTimeoutSeconds + 0.1;
+        CHECK(pumpMessagesUntil([&] { return !p->isRecording(); }, 3000));
+        CHECK(p->recordStatus().phase == RecordPhase::failed);
+        CHECK(p->recordStatus().message == kNoAudio);
+        CHECK_FALSE(p->isLearnTimerRunningForTesting());
+    }
+    SECTION("a recording that fills up: it stops and keeps it by itself") {
+        const auto input = sine(31.0);
+        p->startRecording();
+        feed(*p, input, 0, input.size());
+        CHECK(pumpMessagesUntil([&] { return !p->isRecording(); }, 3000));
+        CHECK(p->recordStatus().phase == RecordPhase::idle);
+        REQUIRE(p->recording() != nullptr);
+        CHECK(p->recording()->samples.size() == 30u * 48000u);
+        CHECK_FALSE(p->isLearnTimerRunningForTesting());
+    }
+    SECTION("a recording the user stops") {
+        p->startRecording();
+        CHECK(p->isLearnTimerRunningForTesting());
+        p->stopRecording();
         CHECK_FALSE(p->isLearnTimerRunningForTesting());
     }
 }
@@ -1310,43 +1522,6 @@ TEST_CASE("Changing microphone cancels Learn", "[voice]") {
 
 TEST_CASE("Destroying the processor during Learn is safe", "[voice]") {
     juce::ScopedJuceInitialiser_GUI gui;
-    // An audio thread that plays noise through processBlock until told to stop.
-    struct AudioThread {
-        VoiceProcessor& p;
-        int block;
-        std::atomic<bool> running{true};
-        std::atomic<int> blocks{0};
-        std::thread thread;
-        AudioThread(VoiceProcessor& processor, int blockSize) : p(processor), block(blockSize) {
-            thread = std::thread([this] {
-                juce::AudioBuffer<float> buffer(1, block);
-                juce::MidiBuffer midi;
-                juce::Random random(3);
-                // Filled once: the thread spends its time in processBlock, not in making noise.
-                for (int i = 0; i < block; ++i) buffer.setSample(0, i, 0.01f * (2.0f * random.nextFloat() - 1.0f));
-                while (running.load()) {
-                    p.processBlock(buffer, midi);
-                    blocks.fetch_add(1);
-                }
-            });
-        }
-        void waitForBlocks(int count) {
-            const int target = blocks.load() + count;
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-            while (blocks.load() < target && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
-        }
-        // Waits a random fraction of a block, so the main thread does not always act at the same
-        // point of the audio thread's loop.
-        static void jitter(juce::Random& random) {
-            const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(random.nextInt(300));
-            while (std::chrono::steady_clock::now() < until) {
-            }
-        }
-        void stop() {
-            running.store(false);
-            thread.join();
-        }
-    };
 
     SECTION("destroyed while capturing, once the audio thread has stopped") {
         auto p = makeProcessor(48000.0, 64);
@@ -1391,6 +1566,567 @@ TEST_CASE("Destroying the processor during Learn is safe", "[voice]") {
             CHECK_FALSE(p->isLearning());
         }
         p->startLearn();
+        audio.waitForBlocks(2);
+        audio.stop();
+        p.reset();
+    }
+}
+
+// ---- "Prova la tua voce": the free recording ---------------------------------------------------------
+
+TEST_CASE("Recording keeps what processBlock heard, up to 30 s, raw", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    double now = 10.0;
+    p->setClockForTesting([&now] { return now; });
+    CHECK(p->recordStatus().phase == RecordPhase::idle);
+    CHECK(p->recording() == nullptr);
+    CHECK_FALSE(p->isRecording());
+    CHECK_FALSE(p->isCapturing());
+
+    SECTION("2 s, stopped by the user") {
+        const auto input = sine(2.0);
+        p->startRecording();
+        CHECK(p->isRecording());
+        CHECK(p->isCapturing());
+        CHECK_FALSE(p->isLearning());
+        CHECK(p->recordStatus().phase == RecordPhase::waitingForAudio);
+        CHECK(p->recordStatus().seconds == 0.0);
+
+        feed(*p, input, 0, input.size() / 2);
+        now += 1.0;
+        p->pumpLearnForTesting();
+        auto status = p->recordStatus();
+        CHECK(status.phase == RecordPhase::recording);
+        CHECK(status.seconds == Approx(1.0).margin(1e-6));
+        CHECK(status.levelDb == Approx(-9.03f).margin(0.1)); // a 0.5 sine
+        CHECK(status.message.isEmpty());
+
+        feed(*p, input, input.size() / 2, input.size());
+        p->stopRecording();
+        status = p->recordStatus();
+        CHECK(status.phase == RecordPhase::idle);
+        CHECK(status.seconds == 0.0);
+        CHECK(status.levelDb == -200.0f);
+        CHECK(status.message.isEmpty());
+        CHECK_FALSE(p->isRecording());
+        CHECK_FALSE(p->isCapturing());
+        REQUIRE(p->recording() != nullptr);
+        // Raw: the default preset would have changed every one of these samples.
+        CHECK(p->recording()->samples.size() == 96000u);
+        CHECK(p->recording()->samples == input);
+        CHECK(p->recording()->sampleRate == 48000.0);
+    }
+    SECTION("31 s fed and no stop: the buffer is full at 30 s") {
+        const auto input = sine(31.0);
+        p->startRecording();
+        feed(*p, input, 0, input.size());
+        CHECK(p->isRecording()); // it is the timer that notices
+        now += 31.0;
+        p->pumpLearnForTesting();
+        CHECK(p->recordStatus().phase == RecordPhase::idle);
+        CHECK_FALSE(p->isCapturing());
+        REQUIRE(p->recording() != nullptr);
+        CHECK(p->recording()->samples.size() == 1440000u);
+        CHECK(std::equal(p->recording()->samples.begin(), p->recording()->samples.end(), input.begin()));
+        CHECK(p->recording()->samples.size() == static_cast<size_t>(kMaxRecordingSeconds * 48000.0));
+    }
+    SECTION("what was written after the buffer was full is not in it") {
+        // The block that crosses 30 s is cut at the end of the buffer.
+        auto input = sine(30.0);
+        input.resize(input.size() + 100, 0.25f);
+        p->startRecording();
+        feed(*p, input, 0, input.size(), 512); // 1,440,000 is not a multiple of 512
+        p->pumpLearnForTesting();
+        REQUIRE(p->recording() != nullptr);
+        CHECK(p->recording()->samples.size() == 1440000u);
+        CHECK(std::equal(p->recording()->samples.begin(), p->recording()->samples.end(), input.begin()));
+    }
+    SECTION("the sample rate is the one the processor was prepared for") {
+        auto q = makeProcessor(44100.0);
+        q->setClockForTesting([&now] { return now; });
+        q->startRecording();
+        const std::vector<float> input(44100 * 2, 0.1f);
+        feed(*q, input, 0, input.size());
+        q->stopRecording();
+        REQUIRE(q->recording() != nullptr);
+        CHECK(q->recording()->sampleRate == 44100.0);
+        CHECK(q->recording()->samples.size() == 88200u);
+    }
+}
+
+TEST_CASE("Recording shorter than a second is not kept", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    double now = 10.0;
+    p->setClockForTesting([&now] { return now; });
+    p->startRecording();
+
+    SECTION("half a second") {
+        const auto input = sine(0.5);
+        feed(*p, input, 0, input.size());
+        p->stopRecording();
+        CHECK(p->recordStatus().phase == RecordPhase::failed);
+        CHECK(p->recordStatus().message == kTooShort);
+        CHECK(p->recordStatus().message == "Registrazione troppo breve: almeno 1 secondo");
+        CHECK(p->recording() == nullptr);
+        CHECK_FALSE(p->isRecording());
+        CHECK_FALSE(p->isCapturing());
+        CHECK_FALSE(p->isLearnTimerRunningForTesting());
+    }
+    SECTION("one block under a second") {
+        const auto input = sine(0.99); // 47520 samples
+        feed(*p, input, 0, input.size());
+        p->stopRecording();
+        CHECK(p->recordStatus().phase == RecordPhase::failed);
+        CHECK(p->recordStatus().message == kTooShort);
+        CHECK(p->recording() == nullptr);
+    }
+    SECTION("exactly a second is kept") {
+        const auto input = sine(1.0);
+        feed(*p, input, 0, input.size());
+        p->stopRecording();
+        CHECK(p->recordStatus().phase == RecordPhase::idle);
+        REQUIRE(p->recording() != nullptr);
+        CHECK(p->recording()->samples.size() == 48000u);
+    }
+    SECTION("a recording kept before stays when the next one is too short") {
+        const auto first = sine(2.0);
+        feed(*p, first, 0, first.size());
+        p->stopRecording();
+        const auto kept = p->recording();
+        REQUIRE(kept != nullptr);
+
+        p->startRecording();
+        const auto input = sine(0.5, 0.3f);
+        feed(*p, input, 0, input.size());
+        p->stopRecording();
+        CHECK(p->recordStatus().phase == RecordPhase::failed);
+        CHECK(p->recording() == kept);
+    }
+    SECTION("a new attempt clears the message") {
+        p->stopRecording(); // nothing arrived
+        CHECK(p->recordStatus().phase == RecordPhase::failed);
+        p->startRecording();
+        CHECK(p->recordStatus().phase == RecordPhase::waitingForAudio);
+        CHECK(p->recordStatus().message.isEmpty());
+    }
+}
+
+TEST_CASE("Recording gives up without audio and keeps what it had when audio stops", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    double now = 50.0;
+    p->setClockForTesting([&now] { return now; });
+    const auto reason = juce::String("Questo microfono non supporta 48 kHz");
+
+    SECTION("no block at all for 5 s") {
+        p->startRecording();
+        p->setNoAudioReason(reason);
+        now += 4.9;
+        p->pumpLearnForTesting();
+        CHECK(p->recordStatus().phase == RecordPhase::waitingForAudio);
+        CHECK(p->isRecording());
+        now += 0.1;
+        p->pumpLearnForTesting();
+        CHECK(p->recordStatus().phase == RecordPhase::failed);
+        CHECK(p->recordStatus().message == learnNoAudioMessage(reason));
+        CHECK(p->recordStatus().message == "Non arriva audio a fixomic Voce. Questo microfono non supporta 48 kHz.");
+        CHECK(p->recording() == nullptr);
+        CHECK_FALSE(p->isRecording());
+        CHECK_FALSE(p->isCapturing());
+        CHECK_FALSE(p->isLearnTimerRunningForTesting());
+
+        // late audio changes nothing
+        const auto input = sine(2.0);
+        feed(*p, input, 0, input.size());
+        p->pumpLearnForTesting();
+        CHECK(p->recordStatus().phase == RecordPhase::failed);
+        CHECK(p->recording() == nullptr);
+    }
+    SECTION("no reason known: the general message") {
+        p->startRecording();
+        now += 5.0;
+        p->pumpLearnForTesting();
+        CHECK(p->recordStatus().message == kNoAudio);
+        CHECK(p->recordStatus().message == learnNoAudioMessage(""));
+    }
+    SECTION("a reason left from earlier is not this recording's") {
+        p->setNoAudioReason("Driver non installato");
+        p->startRecording(); // starts without a reason, as Learn does
+        now += 5.0;
+        p->pumpLearnForTesting();
+        CHECK(p->recordStatus().message == kNoAudio);
+    }
+    SECTION("audio that stops after 2 s: the 2 s are kept") {
+        const auto input = sine(2.0);
+        p->startRecording();
+        p->setNoAudioReason(reason);
+        feed(*p, input, 0, input.size());
+        now += 2.0;
+        p->pumpLearnForTesting();
+        CHECK(p->recordStatus().phase == RecordPhase::recording);
+        now += 4.9;
+        p->pumpLearnForTesting();
+        CHECK(p->isRecording());
+        CHECK(p->recording() == nullptr);
+        now += 0.2;
+        p->pumpLearnForTesting();
+        CHECK(p->recordStatus().phase == RecordPhase::idle);
+        CHECK(p->recordStatus().message.isEmpty());
+        CHECK_FALSE(p->isCapturing());
+        CHECK_FALSE(p->isLearnTimerRunningForTesting());
+        REQUIRE(p->recording() != nullptr);
+        CHECK(p->recording()->samples.size() == 96000u);
+        CHECK(p->recording()->samples == input);
+    }
+    SECTION("audio that keeps coming does not time out") {
+        const auto input = sine(12.0);
+        p->startRecording();
+        for (size_t at = 0; at < input.size(); at += 48000) {
+            feed(*p, input, at, at + 48000);
+            now += 1.0;
+            p->pumpLearnForTesting();
+        }
+        CHECK(p->isRecording()); // 12 s in
+        CHECK(p->recordStatus().seconds == Approx(12.0).margin(1e-6));
+    }
+    SECTION("audio that stops before a second: nothing is kept, and the message says no audio comes") {
+        const auto input = sine(0.5);
+        p->startRecording();
+        p->setNoAudioReason(reason);
+        feed(*p, input, 0, input.size());
+        now += 0.5;
+        p->pumpLearnForTesting();
+        now += 5.0;
+        p->pumpLearnForTesting();
+        CHECK(p->recordStatus().phase == RecordPhase::failed);
+        CHECK(p->recordStatus().message == learnNoAudioMessage(reason));
+        CHECK(p->recording() == nullptr);
+        CHECK_FALSE(p->isCapturing());
+    }
+    SECTION("digital silence for 2 s, then Stop: nothing is kept") {
+        const std::vector<float> zeros(96000, 0.0f);
+        p->startRecording();
+        feed(*p, zeros, 0, zeros.size());
+        now += 2.0;
+        p->pumpLearnForTesting();
+        CHECK(p->recordStatus().phase == RecordPhase::recording); // blocks do arrive
+        p->stopRecording();
+        CHECK(p->recordStatus().phase == RecordPhase::failed);
+        CHECK(p->recordStatus().message == learnNoAudioMessage(""));
+        CHECK(p->recording() == nullptr);
+        CHECK_FALSE(p->isCapturing());
+    }
+    SECTION("under -120 dBFS is digital silence, over it is not") {
+        const auto input = sine(2.0);
+        std::vector<float> faint(input.size()), audible(input.size());
+        for (size_t i = 0; i < input.size(); ++i) {
+            faint[i] = 1.0e-6f * input[i] * 0.9f / 0.5f;   // peaks at -120.9 dBFS
+            audible[i] = 1.0e-6f * input[i] * 1.2f / 0.5f; // peaks at -118.4 dBFS
+        }
+        p->startRecording();
+        feed(*p, faint, 0, faint.size());
+        p->stopRecording();
+        CHECK(p->recordStatus().phase == RecordPhase::failed);
+        CHECK(p->recordStatus().message == learnNoAudioMessage(""));
+        CHECK(p->recording() == nullptr);
+
+        p->startRecording();
+        feed(*p, audible, 0, audible.size());
+        p->stopRecording();
+        CHECK(p->recordStatus().phase == RecordPhase::idle);
+        REQUIRE(p->recording() != nullptr);
+        CHECK(p->recording()->samples == audible);
+    }
+    SECTION("only an all-silent recording is dropped, not one that starts silent") {
+        std::vector<float> input(48000, 0.0f);
+        const auto voice = sine(1.0);
+        input.insert(input.end(), voice.begin(), voice.end());
+        p->startRecording();
+        feed(*p, input, 0, input.size());
+        p->stopRecording();
+        CHECK(p->recordStatus().phase == RecordPhase::idle);
+        REQUIRE(p->recording() != nullptr);
+        CHECK(p->recording()->samples == input);
+    }
+    SECTION("Stop before any block arrived") {
+        p->startRecording();
+        p->setNoAudioReason(reason);
+        p->stopRecording();
+        CHECK(p->recordStatus().phase == RecordPhase::failed);
+        CHECK(p->recordStatus().message == learnNoAudioMessage(reason));
+        CHECK(p->recording() == nullptr);
+    }
+    SECTION("Stop with nothing recording does nothing") {
+        p->stopRecording();
+        CHECK(p->recordStatus().phase == RecordPhase::idle);
+        CHECK(p->recording() == nullptr);
+    }
+}
+
+TEST_CASE("Recording and Learn exclude each other", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    double now = 0.0;
+    p->setClockForTesting([&now] { return now; });
+    p->setMicrophone(MicKey{"mic-a", 0}, "Mic A", std::nullopt);
+    const auto input = learnInput();
+
+    SECTION("a recording cannot start while Learn captures") {
+        p->startLearn();
+        p->startRecording();
+        CHECK_FALSE(p->isRecording());
+        CHECK(p->isLearning());
+        CHECK(p->isCapturing());
+        CHECK(p->recordStatus().phase == RecordPhase::idle);
+        // Learn has the capture, undisturbed
+        feed(*p, input, 0, 48000);
+        now += 1.0;
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().phase == LearnPhase::silence);
+        CHECK(p->learnStatus().progress == Approx(1.0f / 3.0f).margin(0.02));
+        CHECK(p->recording() == nullptr);
+        p->cancelLearn();
+        CHECK_FALSE(p->isCapturing());
+    }
+    SECTION("nor while Learn analyses") {
+        p->startLearn();
+        feed(*p, input, 0, input.size());
+        p->pumpLearnForTesting(false);
+        REQUIRE(p->learnStatus().phase == LearnPhase::analyzing);
+        p->startRecording();
+        CHECK_FALSE(p->isRecording());
+        CHECK(p->isCapturing());
+        CHECK(p->recordStatus().phase == RecordPhase::idle);
+        p->cancelLearn();
+    }
+    SECTION("the reason the app gave Learn is not cleared by a recording that cannot start") {
+        p->startLearn();
+        p->setNoAudioReason("Questo microfono non supporta 48 kHz");
+        p->startRecording();
+        now += kLearnAudioTimeoutSeconds;
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().message == "Non arriva audio a fixomic Voce. Questo microfono non supporta 48 kHz.");
+    }
+    SECTION("Learn drops a recording in progress and the earlier one stays") {
+        const auto first = sine(2.0);
+        p->startRecording();
+        feed(*p, first, 0, first.size());
+        p->stopRecording();
+        const auto earlier = p->recording();
+        REQUIRE(earlier != nullptr);
+
+        p->startRecording();
+        feed(*p, input, 0, 48000 * 3);
+        now += 3.0;
+        p->pumpLearnForTesting();
+        REQUIRE(p->recordStatus().phase == RecordPhase::recording);
+        p->startLearn();
+        CHECK_FALSE(p->isRecording());
+        CHECK(p->isLearning());
+        CHECK(p->isCapturing());
+        CHECK(p->recordStatus().phase == RecordPhase::idle);
+        CHECK(p->recording() == earlier);
+        CHECK(p->learnStatus().phase == LearnPhase::waitingForAudio);
+
+        // The audio now goes to Learn alone: a fresh buffer, nothing of the recording in it.
+        feed(*p, input, 0, 48000);
+        now += 1.0;
+        p->pumpLearnForTesting();
+        CHECK(p->learnStatus().phase == LearnPhase::silence);
+        CHECK(p->learnStatus().progress == Approx(1.0f / 3.0f).margin(0.02));
+        CHECK(p->recording() == earlier);
+        p->cancelLearn();
+        CHECK_FALSE(p->isCapturing());
+        CHECK_FALSE(p->isLearnTimerRunningForTesting());
+    }
+    SECTION("Learn drops a recording in progress when there was none before") {
+        p->startRecording();
+        feed(*p, input, 0, 48000 * 2);
+        p->startLearn();
+        CHECK_FALSE(p->isRecording());
+        CHECK(p->recording() == nullptr);
+        p->cancelLearn();
+        CHECK(p->recording() == nullptr);
+    }
+    SECTION("Learn also clears the message of a recording that failed") {
+        p->startRecording();
+        p->stopRecording();
+        REQUIRE(p->recordStatus().phase == RecordPhase::failed);
+        p->startLearn();
+        CHECK(p->recordStatus().phase == RecordPhase::idle);
+        CHECK(p->recordStatus().message.isEmpty());
+        p->cancelLearn();
+    }
+    SECTION("what ends a Learn does not end a recording") {
+        const auto voice = sine(2.0);
+        p->startRecording();
+        feed(*p, voice, 0, 48000);
+        p->cancelLearn();
+        p->undoLearn();
+        load(*p, stateXml("", "warm-full"));
+        p->setMicrophone(MicKey{"mic-b", 0}, "Mic B", std::nullopt);
+        CHECK(p->isRecording());
+        CHECK(p->isLearnTimerRunningForTesting());
+        feed(*p, voice, 48000, voice.size());
+        p->stopRecording();
+        REQUIRE(p->recording() != nullptr);
+        CHECK(p->recording()->samples == voice);
+    }
+    SECTION("startRecording during a recording starts over") {
+        const auto first = sine(2.0, 0.5f, 500.0);
+        const auto second = sine(1.5, 0.25f, 1000.0);
+        p->startRecording();
+        feed(*p, first, 0, first.size());
+        now += 2.0;
+        p->pumpLearnForTesting();
+        REQUIRE(p->recordStatus().seconds == Approx(2.0).margin(1e-6));
+
+        p->startRecording();
+        CHECK(p->recordStatus().phase == RecordPhase::waitingForAudio);
+        CHECK(p->recordStatus().seconds == 0.0);
+        feed(*p, second, 0, second.size());
+        p->stopRecording();
+        REQUIRE(p->recording() != nullptr);
+        CHECK(p->recording()->samples == second);
+    }
+}
+
+TEST_CASE("A new recording replaces the previous one and the state never holds it", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    double now = 0.0;
+    p->setClockForTesting([&now] { return now; });
+    const auto stateWithout = saved(*p);
+
+    const auto first = sine(1.0, 0.5f, 500.0);
+    const auto second = sine(2.0, 0.25f, 1000.0);
+    p->startRecording();
+    feed(*p, first, 0, first.size());
+    p->stopRecording();
+    const auto firstKept = p->recording();
+    REQUIRE(firstKept != nullptr);
+    CHECK(firstKept->samples == first);
+
+    p->startRecording();
+    // the first one stays until the second is made
+    CHECK(p->recording() == firstKept);
+    feed(*p, second, 0, second.size());
+    p->stopRecording();
+    const auto secondKept = p->recording();
+    REQUIRE(secondKept != nullptr);
+    CHECK(secondKept != firstKept);
+    CHECK(secondKept->samples == second);
+    // whoever holds the first (a player) still has all of it
+    CHECK(firstKept->samples == first);
+
+    const auto stateWith = saved(*p);
+    const auto xml = juce::parseXML(stateWith);
+    REQUIRE(xml != nullptr);
+    CHECK(xml->getChildByName("Recording") == nullptr);
+    CHECK(xml->getNumChildElements() == juce::parseXML(stateWithout)->getNumChildElements());
+    CHECK(stateWith.length() == stateWithout.length());
+    CHECK(stateWith == stateWithout);
+    // and a state load leaves it alone
+    load(*p, stateWithout);
+    CHECK(p->recording() == secondKept);
+}
+
+TEST_CASE("The reason Voce is inactive is kept for the window to show", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    CHECK(p->inactiveReason().isEmpty());
+    p->setInactiveReason("Attiva fixomic Voce nella catena per registrare");
+    CHECK(p->inactiveReason() == "Attiva fixomic Voce nella catena per registrare");
+    p->startRecording(); // the processor itself does not refuse: the window does not offer it
+    CHECK(p->isRecording());
+    p->setInactiveReason({});
+    CHECK(p->inactiveReason().isEmpty());
+}
+
+TEST_CASE("Recording does not allocate on the audio thread", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto p = makeProcessor();
+    double now = 0.0;
+    p->setClockForTesting([&now] { return now; });
+    p->startRecording(); // the buffer is allocated here, on this (the message) thread
+    REQUIRE(p->isRecording());
+
+    juce::AudioBuffer<float> buffer(1, 512);
+    juce::MidiBuffer midi;
+    juce::Random random(9);
+    const auto run = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            buffer.setSample(0, i, 0.3f * std::sin(0.05f * static_cast<float>(i)) + 0.01f * random.nextFloat());
+        }
+        juce::AudioBuffer<float> view(buffer.getArrayOfWritePointers(), 1, n);
+        fixomic::test::startCountingAllocations();
+        p->processBlock(view, midi);
+        const int allocations = fixomic::test::stopCountingAllocations();
+        CHECK(allocations == 0);
+    };
+
+    for (const int n : {64, 128, 256, 1, 1, 64, 480, 512}) run(n);
+    now += 1.0;
+    p->pumpLearnForTesting();
+    CHECK(p->recordStatus().seconds > 0.0); // it did record
+
+    // On to the end of the buffer: 30 s is not a whole number of 512-sample blocks, so the last
+    // one is cut, and the blocks after the end find the buffer full.
+    for (int i = 0; i < 2815; ++i) run(512);
+    p->pumpLearnForTesting();
+    CHECK(p->recordStatus().phase == RecordPhase::idle);
+    REQUIRE(p->recording() != nullptr);
+    CHECK(p->recording()->samples.size() == 1440000u);
+    // and blocks of other lengths after the recording is over
+    for (const int n : {64, 512, 1}) run(n);
+}
+
+TEST_CASE("Recording is safe against the audio thread", "[voice]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+
+    SECTION("destroyed while recording, once the audio thread has stopped") {
+        auto p = makeProcessor(48000.0, 64);
+        p->startRecording();
+        AudioThread audio(*p, 64);
+        audio.waitForBlocks(200);
+        audio.stop();
+        p->pumpLearnForTesting();
+        CHECK(p->recordStatus().phase == RecordPhase::recording);
+        p.reset(); // frees the capture buffer
+    }
+    SECTION("started, restarted, stopped and taken over by Learn while the audio thread writes") {
+        // As for Learn: one block fills the whole (short) buffer, every module is off so a block is
+        // mostly that copy, and the main thread acts at a random moment soon after the start. A
+        // buffer freed while the copy goes on is written after the free, which AddressSanitizer
+        // reports.
+        constexpr double kShort = 0.3;
+        constexpr int kWholeCapture = 14400; // 0.3 s at 48 kHz, one block
+        auto p = makeProcessor(48000.0, kWholeCapture);
+        p->setRecordingSecondsForTesting(kShort);
+        p->setLearnSecondsForTesting(0.1, 0.2);
+        switchEverythingOff(*p);
+        AudioThread audio(*p, kWholeCapture);
+        juce::Random random(5);
+        for (int round = 0; round < 300; ++round) {
+            p->startRecording();
+            AudioThread::jitter(random);
+            if (round % 3 == 0) {
+                p->startRecording(); // starts over: frees the first buffer while the audio thread may write
+                AudioThread::jitter(random);
+            }
+            switch (round % 4) {
+                case 0: p->stopRecording(); break;
+                case 1: p->startLearn(); break; // drops the recording
+                case 2: p->pumpLearnForTesting(); p->stopRecording(); break;
+                default: break;
+            }
+            p->cancelLearn();
+            p->stopRecording();
+            CHECK_FALSE(p->isCapturing());
+        }
+        p->startRecording();
         audio.waitForBlocks(2);
         audio.stop();
         p.reset();

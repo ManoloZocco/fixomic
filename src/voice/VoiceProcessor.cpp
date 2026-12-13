@@ -20,15 +20,12 @@ juce::String micChangedMessage() {
     return juce::String::fromUTF8("Il microfono è cambiato durante «Impara»: riprova.");
 }
 
-double steadyClockSeconds() {
-    return juce::Time::getMillisecondCounterHiRes() * 0.001;
+juce::String recordingTooShortMessage() {
+    return juce::String::fromUTF8("Registrazione troppo breve: almeno 1 secondo");
 }
 
-int gateLookaheadFor(double sampleRate) {
-    return static_cast<int>(std::lround(0.002 * sampleRate));
-}
-int limiterLookaheadFor(double sampleRate) {
-    return static_cast<int>(std::lround(0.001 * sampleRate));
+double steadyClockSeconds() {
+    return juce::Time::getMillisecondCounterHiRes() * 0.001;
 }
 
 std::atomic<VoiceProcessor::EditorFactory>& editorFactory() {
@@ -195,17 +192,8 @@ VoiceProcessor::~VoiceProcessor() {
 }
 
 void VoiceProcessor::prepareModules(double sampleRate, int maxBlock) {
-    settingsApplied_ = false; // the next block hands every module its parameters afresh
-    inputLevelDb_.assign(static_cast<size_t>(maxBlock > 0 ? maxBlock : kDefaultBlock), -200.0f);
-    const int gateLookahead = gateLookaheadFor(sampleRate);
-    const int limiterLookahead = limiterLookaheadFor(sampleRate);
-    gate_.prepare(sampleRate, gateLookahead);
-    eq_.prepare(sampleRate);
-    comp_.prepare(sampleRate);
-    ess_.prepare(sampleRate);
-    lim_.prepare(sampleRate, limiterLookahead);
+    setLatencySamples(core_.prepare(sampleRate, maxBlock > 0 ? maxBlock : kDefaultBlock));
     sampleRate_.store(sampleRate);
-    setLatencySamples(gateLookahead + limiterLookahead);
 }
 
 void VoiceProcessor::prepareToPlay(double sampleRate, int maximumExpectedSamplesPerBlock) {
@@ -227,6 +215,12 @@ float peakOf(const float* samples, int n) noexcept {
 
 } // namespace
 
+VoiceSettings VoiceProcessor::currentSettings() const noexcept {
+    VoiceSettings settings;
+    for (size_t i = 0; i < rawValues_.size(); ++i) setValueAt(settings, i, rawValues_[i]->load(std::memory_order_relaxed));
+    return settings;
+}
+
 void VoiceProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
     juce::ScopedNoDenormals noDenormals;
 
@@ -234,46 +228,10 @@ void VoiceProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     const int channels = buffer.getNumChannels();
     if (n <= 0 || channels <= 0) return;
 
-    // Parameters -> settings -> modules. A module is handed its parameters only when they differ
-    // from the last ones (spec section 2: coefficients are recomputed only on a change); it smooths
-    // the change itself.
-    VoiceSettings settings;
-    for (size_t i = 0; i < rawValues_.size(); ++i) setValueAt(settings, i, rawValues_[i]->load(std::memory_order_relaxed));
-    const auto update = [this](auto& module, const auto& wanted, auto& applied) noexcept {
-        if (settingsApplied_ && wanted == applied) return;
-        module.setParams(wanted);
-        applied = wanted;
-        ++moduleParameterUpdates_;
-    };
-    update(gate_, settings.gate, appliedSettings_.gate);
-    update(eq_, settings.eq, appliedSettings_.eq);
-    update(comp_, settings.comp, appliedSettings_.comp);
-    update(ess_, settings.ess, appliedSettings_.ess);
-    update(lim_, settings.lim, appliedSettings_.lim);
-    settingsApplied_ = true;
-    ess_.setActivityFloorDb(gate_.closeDb());
-
     float* io = buffer.getWritePointer(0);
     inputDb_.store(gainToDb(peakOf(io, n)), std::memory_order_relaxed);
     if (capture_.load(std::memory_order_relaxed) != nullptr) captureInput(io, n); // raw: analyzeLearn cleans it
-    // NaN / inf are silence and nothing past +-1000 gets in: the square of a larger finite sample
-    // could overflow a detector.
-    for (int i = 0; i < n; ++i) io[i] = sanitizeSample(io[i]);
-
-    // In pieces of inputLevelDb_'s size: the whole block, unless the host sends more than it announced
-    // (the modules' meters then cover the last piece).
-    const int piece = static_cast<int>(inputLevelDb_.size());
-    for (int start = 0; start < n; start += piece) {
-        float* part = io + start;
-        const int count = std::min(piece, n - start);
-        gate_.process(part, count, inputLevelDb_.data());
-        eq_.process(part, count);
-        comp_.process(part, count);
-        ess_.process(part, count, inputLevelDb_.data());
-        lim_.process(part, count);
-    }
-    resetNonFiniteModules();
-
+    core_.process(io, n, currentSettings());
     outputDb_.store(gainToDb(peakOf(io, n)), std::memory_order_relaxed);
 
     for (int channel = 1; channel < channels; ++channel) {
@@ -281,22 +239,12 @@ void VoiceProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     }
 }
 
-void VoiceProcessor::resetNonFiniteModules() noexcept {
-    // Spec section 2: a non-finite internal state is cleared by the next block. A few comparisons
-    // per module; reset() never allocates.
-    if (!gate_.isFinite()) gate_.reset();
-    if (!eq_.isFinite()) eq_.reset();
-    if (!comp_.isFinite()) comp_.reset();
-    if (!ess_.isFinite()) ess_.reset();
-    if (!lim_.isFinite()) lim_.reset();
-}
-
 VoiceProcessor::Meters VoiceProcessor::meters() const noexcept {
-    return Meters{gate_.gainDb(),
-                  gate_.isOpen(),
-                  comp_.gainReductionDb(),
-                  ess_.gainReductionDb(),
-                  lim_.gainReductionDb(),
+    return Meters{core_.gateDb(),
+                  core_.gateOpen(),
+                  core_.compDb(),
+                  core_.essDb(),
+                  core_.limDb(),
                   inputDb_.load(std::memory_order_relaxed),
                   outputDb_.load(std::memory_order_relaxed)};
 }
@@ -551,6 +499,25 @@ std::unique_ptr<VoiceProcessor::Capture> VoiceProcessor::withdrawCapture() {
     return std::move(captureOwner_);
 }
 
+void VoiceProcessor::beginCapture(int total) {
+    withdrawCapture().reset(); // a buffer still owned is never replaced under the audio thread
+    captureOwner_ = std::make_unique<Capture>(total); // allocated here, not on the audio thread
+    learnLevelDb_.store(-200.0f, std::memory_order_relaxed);
+    learnLastWritten_ = 0;
+    learnLastProgress_ = clock_();
+    capture_.store(captureOwner_.get());
+    learnTimer_.startTimer(kLearnTimerMs);
+}
+
+bool VoiceProcessor::captureStalled(int written, double now) {
+    if (written != learnLastWritten_) {
+        learnLastWritten_ = written;
+        learnLastProgress_ = now;
+        return false;
+    }
+    return now - learnLastProgress_ >= kLearnAudioTimeoutSeconds;
+}
+
 void VoiceProcessor::stopAnalysis() {
     if (analysis_ == nullptr) return;
     if (analysis_->thread.joinable()) analysis_->thread.join();
@@ -558,8 +525,12 @@ void VoiceProcessor::stopAnalysis() {
 }
 
 void VoiceProcessor::stopLearn(LearnPhase phase, const juce::String& message) {
-    learnTimer_.stopTimer();
-    withdrawCapture().reset();
+    // The capture and the timer are a recording's while one is in progress (a Learn cannot be then):
+    // ending a Learn, or a state load, leaves them be.
+    if (!isRecording()) {
+        learnTimer_.stopTimer();
+        withdrawCapture().reset();
+    }
     stopAnalysis();
     learn_ = LearnStatus{};
     learn_.phase = phase;
@@ -567,6 +538,7 @@ void VoiceProcessor::stopLearn(LearnPhase phase, const juce::String& message) {
 }
 
 void VoiceProcessor::startLearn() {
+    cancelRecording(); // one capture at a time: Learn takes it over
     stopLearn(LearnPhase::idle, {});
     undo_.reset();
     noAudioReason_.clear(); // the app tells this Learn's own
@@ -581,14 +553,9 @@ void VoiceProcessor::startLearn() {
     learnSilenceSamples_ = std::max(1, static_cast<int>(std::lround(learnSilenceSeconds_ * learnSampleRate_)));
     const int total = learnSilenceSamples_ + std::max(1, static_cast<int>(std::lround(learnSpeechSeconds_ * learnSampleRate_)));
 
-    captureOwner_ = std::make_unique<Capture>(total);
-    learnLevelDb_.store(-200.0f, std::memory_order_relaxed);
-    learnLastWritten_ = 0;
-    learnLastProgress_ = clock_();
     learn_ = LearnStatus{};
     learn_.phase = LearnPhase::waitingForAudio;
-    capture_.store(captureOwner_.get());
-    learnTimer_.startTimer(kLearnTimerMs);
+    beginCapture(total);
 }
 
 void VoiceProcessor::cancelLearn() {
@@ -656,13 +623,14 @@ void VoiceProcessor::setLearnSecondsForTesting(double silenceSeconds, double spe
 }
 
 void VoiceProcessor::updateLearn(bool waitForAnalysis) {
+    if (isRecording()) { // the same timer serves a recording; no Learn is running then
+        updateRecording();
+        return;
+    }
     if (captureOwner_ != nullptr) {
         const double now = clock_();
         const int written = captureOwner_->written.load(std::memory_order_acquire);
-        if (written != learnLastWritten_) {
-            learnLastWritten_ = written;
-            learnLastProgress_ = now;
-        } else if (now - learnLastProgress_ >= kLearnAudioTimeoutSeconds) {
+        if (captureStalled(written, now)) {
             // No audio since the start, or the audio stopped (bypass, engine stopped, device gone).
             stopLearn(LearnPhase::failed, learnNoAudioMessage(noAudioReason_));
             return;
@@ -687,9 +655,16 @@ void VoiceProcessor::updateLearn(bool waitForAnalysis) {
     if (analysis_ != nullptr && (waitForAnalysis || analysis_->finished.load(std::memory_order_acquire))) {
         if (analysis_->thread.joinable()) analysis_->thread.join();
         const LearnOutcome outcome = std::move(analysis_->outcome);
+        const std::unique_ptr<Capture> capture = std::move(analysis_->capture);
+        const int silenceSamples = analysis_->silenceSamples;
+        const double sampleRate = analysis_->sampleRate;
         analysis_.reset();
         if (outcome.ok) {
-            applyLearn(outcome);
+            // The reading is what came after the room noise, copied here on the message thread.
+            auto reading = std::make_shared<Recording>();
+            reading->samples.assign(capture->samples.begin() + silenceSamples, capture->samples.end());
+            reading->sampleRate = sampleRate;
+            applyLearn(outcome, std::move(reading));
         } else {
             stopLearn(LearnPhase::failed, outcome.failure);
         }
@@ -719,7 +694,7 @@ void VoiceProcessor::startAnalysis() {
     analysis_ = std::move(job);
 }
 
-void VoiceProcessor::applyLearn(const LearnOutcome& outcome) {
+void VoiceProcessor::applyLearn(const LearnOutcome& outcome, std::shared_ptr<const Recording> reading) {
     Measures measures = outcome.measures;
     measures.inputVolumeDb = learnVolumeDb_;
     measures.when = juce::Time::getCurrentTime();
@@ -740,6 +715,7 @@ void VoiceProcessor::applyLearn(const LearnOutcome& outcome) {
         undo_->keyAfter = currentKey_;
         undo_->volumeDbAfter = currentVolumeDb_;
     }
+    recording_ = std::move(reading); // the reading is the recording now: message thread, as finishRecording()
     learnTimer_.stopTimer();
     learn_ = LearnStatus{};
     learn_.phase = LearnPhase::done;
@@ -753,6 +729,116 @@ void VoiceProcessor::applyLearn(const LearnOutcome& outcome) {
         learn_.notes.push_back(adaptationNote(preset_, computed_));
     }
     notifyStateChanged();
+}
+
+// ---- "Prova la tua voce" -------------------------------------------------------------------------
+
+namespace {
+
+constexpr float kDigitalSilence = 1.0e-6f; // -120 dBFS: a recording that never goes over it has no audio
+
+bool goesOverDigitalSilence(const float* samples, int n) noexcept {
+    for (int i = 0; i < n; ++i) {
+        if (std::abs(samples[i]) > kDigitalSilence) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+void VoiceProcessor::startRecording() {
+    if (isLearning()) return; // Learn holds the capture: one at a time
+    cancelRecording();        // one already running starts over
+    noAudioReason_.clear();   // the app tells this recording's own
+
+    recordSampleRate_ = sampleRate_.load();
+    const int total = std::max(1, static_cast<int>(std::lround(recordMaxSeconds_ * recordSampleRate_)));
+
+    record_ = RecordStatus{};
+    record_.phase = RecordPhase::waitingForAudio;
+    beginCapture(total);
+}
+
+void VoiceProcessor::stopRecording() {
+    if (isRecording()) finishRecording(false);
+}
+
+void VoiceProcessor::cancelRecording() {
+    if (isRecording()) {
+        learnTimer_.stopTimer();
+        withdrawCapture().reset();
+    }
+    record_ = RecordStatus{};
+}
+
+RecordStatus VoiceProcessor::recordStatus() const {
+    RecordStatus status = record_;
+    status.levelDb = isRecording() ? learnLevelDb_.load(std::memory_order_relaxed) : -200.0f;
+    return status;
+}
+
+bool VoiceProcessor::isRecording() const {
+    return record_.phase == RecordPhase::waitingForAudio || record_.phase == RecordPhase::recording;
+}
+
+std::shared_ptr<const Recording> VoiceProcessor::recording() const {
+    return recording_;
+}
+
+void VoiceProcessor::setInactiveReason(const juce::String& reason) {
+    inactiveReason_ = reason;
+}
+
+juce::String VoiceProcessor::inactiveReason() const {
+    return inactiveReason_;
+}
+
+void VoiceProcessor::updateRecording() {
+    const double now = clock_();
+    const int written = captureOwner_->written.load(std::memory_order_acquire);
+    if (written >= static_cast<int>(captureOwner_->samples.size())) {
+        finishRecording(false); // full: kMaxRecordingSeconds
+        return;
+    }
+    if (captureStalled(written, now)) {
+        finishRecording(true); // no audio since the start, or the audio stopped
+        return;
+    }
+    record_.phase = written == 0 ? RecordPhase::waitingForAudio : RecordPhase::recording;
+    record_.seconds = static_cast<double>(written) / recordSampleRate_;
+}
+
+void VoiceProcessor::finishRecording(bool audioStopped) {
+    learnTimer_.stopTimer();
+    // The audio thread no longer writes: what was written is all there will be.
+    const std::unique_ptr<Capture> capture = withdrawCapture();
+    const int written = capture->written.load(std::memory_order_acquire);
+
+    const auto fail = [this](const juce::String& message) {
+        record_ = RecordStatus{};
+        record_.phase = RecordPhase::failed;
+        record_.message = message;
+    };
+
+    // Nothing came, or only digital silence (zeros from a device warming up, a plugin upstream):
+    // that is no audio. The app's reason applies if audio did not come or stopped; silence that
+    // kept arriving has none to give (as in Learn).
+    if (written == 0 || !goesOverDigitalSilence(capture->samples.data(), written)) {
+        fail(learnNoAudioMessage(written == 0 || audioStopped ? noAudioReason_ : juce::String()));
+        return;
+    }
+    const int shortest = static_cast<int>(std::lround(kMinRecordingSeconds * recordSampleRate_));
+    if (written < shortest) {
+        // If the audio stopped on its own, that is what to tell, not that the user was too quick.
+        fail(audioStopped ? learnNoAudioMessage(noAudioReason_) : recordingTooShortMessage());
+        return;
+    }
+
+    auto kept = std::make_shared<Recording>();
+    kept->samples.assign(capture->samples.begin(), capture->samples.begin() + written);
+    kept->sampleRate = recordSampleRate_;
+    recording_ = std::move(kept);
+    record_ = RecordStatus{};
 }
 
 } // namespace fixomic::voice

@@ -9,9 +9,8 @@
 #include <thread>
 #include <vector>
 
-#include "voice/Dynamics.h"
-#include "voice/Tone.h"
 #include "voice/VoiceAnalysis.h"
+#include "voice/VoiceCore.h"
 #include "voice/VoiceSettings.h"
 
 namespace fixomic::voice {
@@ -34,6 +33,25 @@ struct LearnStatus {
     float levelDb = -200.0f;         // input level of the latest block while capturing, dBFS RMS
     juce::String message;            // why it failed, in Italian, for the user
     std::vector<juce::String> notes; // what it found, once done
+};
+
+// "Prova la tua voce": the longest recording (the buffer is full then and it stops by itself) and the
+// shortest one that is kept.
+inline constexpr double kMaxRecordingSeconds = 30.0, kMinRecordingSeconds = 1.0;
+
+// What the user recorded: this plugin's input before any processing, mono. Held in memory only.
+struct Recording {
+    std::vector<float> samples;
+    double sampleRate = 48000.0;
+};
+
+enum class RecordPhase { idle, waitingForAudio, recording, failed };
+
+struct RecordStatus {
+    RecordPhase phase = RecordPhase::idle;
+    double seconds = 0.0;    // recorded so far, as of the last tick of the timer
+    float levelDb = -200.0f; // input level of the latest block while recording, dBFS RMS
+    juce::String message;    // why it failed, in Italian, for the user
 };
 
 // "fixomic Voce": gate, equalizer, compressor, de-esser and peak limiter in one mono plugin the
@@ -59,6 +77,14 @@ struct LearnStatus {
 //    audio and, once the buffer is full, runs analyzeLearn() on a std::thread; the result is applied
 //    on the message thread. The destructor joins that thread (the analysis is bounded: ~0.1 s of
 //    CPU for 13 s of audio).
+//  - "Prova la tua voce" (the free recording) uses the same machinery: startRecording() publishes a
+//    buffer of kMaxRecordingSeconds the same way, under the same hazard pointer, and the same timer
+//    moves it on (progress, level, stop when the buffer is full, give up after
+//    kLearnAudioTimeoutSeconds without new audio). There is one buffer, so a Learn and a recording
+//    never run together. When it ends, the samples written are copied (on the message thread) into a
+//    new Recording that recording() returns, if there are enough of them and they are not digital
+//    silence. A successful Learn leaves its reading as the recording the same way. A recording lives
+//    in memory only: never on disk, never in the saved state.
 //  - A change of state that is not a parameter (setPreset(), a recompute in setMicrophone(), a Learn
 //    applied or undone) calls updateHostDisplay() with nonParameterStateChanged, on the message
 //    thread: PluginChain saves the configuration on it.
@@ -112,23 +138,52 @@ public:
     // running, and forgets the undo of an earlier one. The result is stored for the microphone in
     // use now (if none was named yet, for the unnamed MicKey{}) with the input volume last given to
     // setMicrophone(); it replaces that microphone's measures, clears the user's offsets and
-    // recomputes the parameters. A setMicrophone() with another key before the result is applied
+    // recomputes the parameters. Its reading (the samples after the room noise, at Learn's sample
+    // rate) becomes recording(). A setMicrophone() with another key before the result is applied
     // fails it; changing preset meanwhile is fine. Loading a state (setStateInformation) ends it.
+    // A recording in progress is dropped (nothing of it is kept); the earlier one stays.
     void startLearn();
     // Stops a Learn in progress (nothing is stored), or dismisses a finished one's result (the
     // measures stay, undoLearn() is no longer possible). Back to idle either way.
     void cancelLearn();
     // After a successful Learn: puts back the preset, offsets and measures it replaced and, unless
     // setMicrophone() has changed them since, the microphone and volume the parameters were computed
-    // for, so the parameters are exactly the ones from before. Back to idle.
+    // for, so the parameters are exactly the ones from before. Back to idle. The recording stays.
     void undoLearn();
     LearnStatus learnStatus() const;
     // From waitingForAudio to analyzing: the engine must keep the microphone open.
     bool isLearning() const;
     // Why no audio may reach this plugin, as the app knows it (the engine's state, in the panel's
-    // Italian words; "" for nothing known). If Learn gives up waiting for audio, its message says it
-    // (learnNoAudioMessage). The app sets it while a Learn runs; startLearn() clears it.
+    // Italian words; "" for nothing known). If Learn or a recording gives up waiting for audio, its
+    // message says it (learnNoAudioMessage). The app sets it while one runs; startLearn() and
+    // startRecording() clear it.
     void setNoAudioReason(const juce::String& reason);
+    // Whether a Learn or a recording holds the capture: the engine must keep the microphone open.
+    bool isCapturing() const { return isLearning() || isRecording(); }
+
+    // ---- "Prova la tua voce" (message thread) ------------------------------------------------
+
+    // Starts recording this plugin's input, before any processing, for at most kMaxRecordingSeconds.
+    // No effect while a Learn captures or analyses; a recording already running starts over (what it
+    // had is dropped, the recording kept before stays). The recording ends by itself when the buffer
+    // is full, or when no new audio has come for kLearnAudioTimeoutSeconds (what it had is kept if it
+    // is enough, see below).
+    void startRecording();
+    // Ends a recording in progress. It is kept (replacing the earlier one) if it lasts at least
+    // kMinRecordingSeconds and is not all under -120 dBFS; otherwise it fails with a message in
+    // recordStatus() and the earlier recording stays. Nothing for a recording not in progress.
+    void stopRecording();
+    RecordStatus recordStatus() const;
+    // From waitingForAudio to recording: the engine must keep the microphone open.
+    bool isRecording() const;
+    // The last recording kept, or nullptr. Whoever holds the pointer keeps those samples, whatever
+    // happens to the processor's recording meanwhile. Message thread.
+    std::shared_ptr<const Recording> recording() const;
+    // Why this plugin gets no audio from the chain (bypassed in it, or with the whole panel), as the
+    // app knows it, in the panel's Italian words; "" while it does. The app sets it at every tick and
+    // the window says it instead of offering to record. The processor does not use it. Message thread.
+    void setInactiveReason(const juce::String& reason);
+    juce::String inactiveReason() const;
 
     // Tests: the clock the timeouts use (seconds, monotonic); the timer's work done on demand (with
     // waitForAnalysis, a running analysis is waited for and applied in the same call); shorter
@@ -137,10 +192,18 @@ public:
     void setClockForTesting(std::function<double()> nowSeconds);
     void pumpLearnForTesting(bool waitForAnalysis = true);
     void setLearnSecondsForTesting(double silenceSeconds, double speechSeconds);
+    // Likewise for the next startRecording(): a shorter longest recording.
+    void setRecordingSecondsForTesting(double maxSeconds) { recordMaxSeconds_ = maxSeconds; }
     bool isLearnTimerRunningForTesting() const { return learnTimer_.isTimerRunning(); }
     // Tests, on the thread that calls processBlock(): how many times it has handed a module its
     // parameters (each time recomputes that module's coefficients).
-    int moduleParameterUpdatesForTesting() const { return moduleParameterUpdates_; }
+    int moduleParameterUpdatesForTesting() const { return core_.parameterUpdates(); }
+
+    // ---- settings (any thread) ---------------------------------------------------------------
+
+    // The parameters as processBlock() reads them now, from the atomics. A VoiceCore given them
+    // processes a block the way processBlock() does.
+    VoiceSettings currentSettings() const noexcept;
 
     // ---- meters (any thread) -----------------------------------------------------------------
 
@@ -217,7 +280,6 @@ private:
     static BusesProperties monoBuses();
     void parameterChanged(const juce::String& parameterId, float newValue) override;
     void prepareModules(double sampleRate, int maxBlock);
-    void resetNonFiniteModules() noexcept; // audio thread, at the end of every block
     // Recomputes the settings from the preset, measures and volume, and writes the parameters.
     void recompute();
     void notifyStateChanged(); // to the host: a change of state that is not a parameter
@@ -225,11 +287,21 @@ private:
 
     void captureInput(const float* input, int n) noexcept; // audio thread
     std::unique_ptr<Capture> withdrawCapture();           // the audio thread no longer sees it
+    // Learn's and a recording's way in: a buffer of `total` samples is published to the audio thread
+    // (any one still owned is withdrawn first), the level and progress start over, the timer runs.
+    void beginCapture(int total);
+    // The timer's look at the buffer, with `written` samples in it: remembers when new audio last
+    // came, and says whether none has for kLearnAudioTimeoutSeconds.
+    bool captureStalled(int written, double now);
     void stopAnalysis();                                  // joins, discards the outcome
     void stopLearn(LearnPhase phase, const juce::String& message);
     void updateLearn(bool waitForAnalysis);
     void startAnalysis();
-    void applyLearn(const LearnOutcome& outcome);
+    void applyLearn(const LearnOutcome& outcome, std::shared_ptr<const Recording> reading);
+
+    void cancelRecording();                  // drops one in progress and any failure: keeps nothing
+    void updateRecording();                  // the timer's work while recording
+    void finishRecording(bool audioStopped); // keeps what was heard if it is enough, or fails
 
     // Parameters: one per paramSpecs() entry, in that order.
     juce::AudioProcessorValueTreeState parameters_;
@@ -250,28 +322,17 @@ private:
     std::atomic<bool> applying_{false}; // recompute() is writing the parameters: no offsets then
 
     // Audio thread.
-    Gate gate_;
-    Equalizer eq_;
-    Compressor comp_;
-    DeEsser ess_;
-    PeakLimiter lim_;
-    // The plugin input's level per sample, as the gate's detector hears it: the de-esser's activity
-    // (it does not de-ess what is under the gate's close threshold). Sized by prepareModules() to
-    // the announced block; a longer block is processed in pieces of this size.
-    std::vector<float> inputLevelDb_;
-    // What each module was last handed (valid once settingsApplied_); prepareModules() clears the flag.
-    VoiceSettings appliedSettings_;
-    bool settingsApplied_ = false;
-    int moduleParameterUpdates_ = 0;
+    VoiceCore core_;
     std::atomic<float> inputDb_{-200.0f};
     std::atomic<float> outputDb_{-200.0f};
     std::atomic<double> sampleRate_{48000.0};
 
-    // "Impara". The audio thread sees only the atomics; everything else is the message thread's.
-    std::atomic<Capture*> capture_{nullptr};      // published by startLearn()
+    // "Impara" and "Prova la tua voce". The audio thread sees only the atomics; everything else is
+    // the message thread's.
+    std::atomic<Capture*> capture_{nullptr};      // published by startLearn() or startRecording()
     std::atomic<Capture*> captureInUse_{nullptr}; // hazard pointer set by processBlock()
     std::atomic<float> learnLevelDb_{-200.0f};
-    std::unique_ptr<Capture> captureOwner_;       // owns what capture_ points to
+    std::unique_ptr<Capture> captureOwner_;       // owns what capture_ points to: a recording's while isRecording()
     std::unique_ptr<Analysis> analysis_;
     std::optional<Undo> undo_;
     LearnStatus learn_;
@@ -283,10 +344,17 @@ private:
     double learnSpeechSeconds_ = kLearnSpeechSeconds;
     double learnSampleRate_ = 48000.0;
     int learnSilenceSamples_ = 0;
-    int learnLastWritten_ = 0;
+    int learnLastWritten_ = 0;       // samples written when the timer last looked (Learn's or a recording's)
     double learnLastProgress_ = 0.0; // clock time of the last new audio (or of the start)
     std::function<double()> clock_;
-    juce::TimedCallback learnTimer_{[this] { updateLearn(false); }};
+    juce::TimedCallback learnTimer_{[this] { updateLearn(false); }}; // while a Learn or a recording captures
+
+    // The recording.
+    RecordStatus record_;
+    std::shared_ptr<const Recording> recording_;
+    double recordSampleRate_ = 48000.0;
+    double recordMaxSeconds_ = kMaxRecordingSeconds;
+    juce::String inactiveReason_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VoiceProcessor)
 };

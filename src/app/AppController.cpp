@@ -3,9 +3,11 @@
 #include "platform/mac/AggregateIO.h"
 #include "platform/mac/DriverInstaller.h"
 #include "platform/mac/LoginItem.h"
+#include "platform/mac/PreviewOutput.h"
 #include "ui/SetupModel.h"
 #include "ui/StatusModel.h"
 #include "ui/VoiceEditor.h"
+#include "voice/Preview.h"
 #include "voice/VoiceChain.h"
 
 #include <stdexcept>
@@ -26,6 +28,14 @@ AudioObjectPropertyAddress systemProperty(AudioObjectPropertySelector selector) 
     return {selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
 }
 
+// The preview's output: the Mac's, unless a test gave another.
+using PreviewSinkFactory = std::function<std::unique_ptr<voice::PreviewSink>()>;
+
+std::unique_ptr<voice::PreviewSink> makePreviewSink(const PreviewSinkFactory& factory) {
+    if (factory) return factory();
+    return std::make_unique<mac::PreviewOutput>();
+}
+
 } // namespace
 
 AppController::AppController() : AppController(Options{}) {}
@@ -38,6 +48,8 @@ AppController::AppController(Options options)
       graph_(aec_, chain_),
       backend_(graph_, aec_, chain_, [this] { return config_; }),
       engine_(backend_, [] { return nowMs() / 1000.0; }),
+      previewSilenceProbe_(std::move(options.previewSilenceProbe)),
+      preview_(makePreviewSink(options.previewSink), previewHooks()),
       demand_([this](bool inUse) {
           post([inUse](AppController& c) {
               c.appDemand_ = inUse;
@@ -58,9 +70,11 @@ AppController::AppController(Options options)
       defaultOutputWatcher_(kAudioObjectSystemObject, systemProperty(kAudioHardwarePropertyDefaultOutputDevice),
                             [this] { post([](AppController& c) { c.engine_.onDefaultOutputChanged(); }); }),
       serviceWatcher_(kAudioObjectSystemObject, systemProperty(kAudioHardwarePropertyServiceRestarted),
-                      [this] { post([](AppController& c) { c.handleServiceRestart(); }); }) {
-    // fixomic Voce's editor is the app's (the UI is not part of fixomic_core).
+                      [this] { post([](AppController& c) { c.handleServiceRestart(); }); }),
+      activation_([this](bool active) { preview_.appActiveChanged(active); }) {
+    // fixomic Voce's editor and its preview are the app's (the UI is not part of fixomic_core).
     voice::VoiceProcessor::setEditorFactory(&ui::createVoiceEditor);
+    voice::setPreview(&preview_);
     // Prepare before restoring, so the factory and the plugins see the real rate and block size.
     // The AEC is prepared too, for the latency estimate while the IO is closed (the backend
     // prepares both again on its first open).
@@ -76,7 +90,15 @@ AppController::AppController(Options options)
             c.notify();
         });
     };
-    windows_.onClosed = [this](juce::AudioPluginInstance&) { scheduleSave(); };
+    windows_.onClosed = [this](juce::AudioPluginInstance& plugin) {
+        scheduleSave();
+        // The window was where the user listened to the playback and watched the recording: with it
+        // gone, the playback ends and the recording stops (what it had is kept).
+        if (auto* voice = dynamic_cast<voice::VoiceProcessor*>(&plugin)) {
+            if (preview_.state(*voice).playing) preview_.stop();
+            if (voice->isRecording()) voice->stopRecording();
+        }
+    };
     // The backend holds the current warning (each open attempt starts without one): notify only.
     backend_.onWarning = [this](mac::WarningKind, juce::String) { post([](AppController& c) { c.notify(); }); };
     backend_.onWarningCleared = [this] { post([](AppController& c) { c.notify(); }); };
@@ -118,11 +140,20 @@ AppController::AppController(Options options)
 AppController::~AppController() {
     stopTimer();
     demand_.stop();
+    // Nobody is told of a model that is going away: the owner may be mid-way through destroying what
+    // the handler reaches (and ~PreviewController lifts the silence, which notifies).
+    onModelChanged = nullptr;
+    // The preview first of all: nothing may find it from the editors, and nothing plays while the
+    // windows close and the plugins go. stop() only fades the output out; preview_ is destroyed before
+    // the chain (declaration order) and stops the output for good then, still before any plugin goes.
+    if (voice::preview() == &preview_) voice::setPreview(nullptr);   // not another controller's
+    preview_.stop();
     saveNow();             // while every plugin is alive
     windows_.closeAll();   // editors before plugins
     voice::VoiceProcessor::setEditorFactory(nullptr);
-    // Members then go in reverse order: watchers, wake, demand, engine and backend (IO closed),
-    // graph, windows, chain (plugins destroyed), AEC, catalog (scan stopped), config.
+    // Members then go in reverse order: activation observer, watchers, wake, demand, the preview (its
+    // output stopped, the silence lifted), engine and backend (IO closed), graph, windows, chain
+    // (plugins destroyed), AEC, catalog (scan stopped), config.
     engine_.onStateChanged = nullptr;
     chain_.onChanged = nullptr;
     chain_.onPluginStateChanged = nullptr;
@@ -134,7 +165,28 @@ juce::String AppController::interruptedRestoreWarning() {
                                   "avvio fixomic prover\u00e0 di nuovo a caricarli.");
 }
 
+PreviewController::Hooks AppController::previewHooks() {
+    PreviewController::Hooks hooks;
+    // The silence is the preview's to give and to take back: the graph stops sending the voice to
+    // fixomic Mic, and the backend does not take fixomic's own playback for a system audio tap that
+    // went quiet. The panel says it (EngineSnapshot::previewing).
+    hooks.mute = [this](bool muted) {
+        graph_.setPreviewMute(muted);
+        backend_.setOwnPlaybackActive(muted);
+        notify();
+        if (previewSilenceProbe_)
+            previewSilenceProbe_(muted, graph_.previewMuteRequestedForTesting(), backend_.ownPlaybackActiveForTesting());
+    };
+    hooks.callListening = [this] { return appDemand_; };   // an app reads fixomic Mic: it hears the silence
+    // A Learn or a recording listens to the microphone, and fixomic Mic is silent while the preview plays.
+    hooks.anyCapturing = [this] { return voice::anyVoiceCapturing(voice::voiceProcessors(chain_)); };
+    return hooks;
+}
+
 void AppController::restoreChain() {
+    // Restoring replaces the whole chain: no processor of the old one may be left to a player. (It runs
+    // once, from the constructor, on an empty chain.)
+    for (auto* voice : voice::voiceProcessors(chain_)) preview_.forget(*voice);
     // A plugin that crashes while loading would kill every launch (silently, with launch at login).
     // The marker exists only while the plugins load: found at launch, the last one died there.
     const auto marker = store_.file().getSiblingFile(kRestoreMarkerName);
@@ -174,6 +226,9 @@ void AppController::rememberInputName() {
 
 void AppController::handleServiceRestart() {
     ++serviceRestarts_;
+    // The preview's output died with the old coreaudiod and may never render or say so again: end it,
+    // so that fixomic Mic is not left silent (the controller forces a stop the output does not finish).
+    preview_.stop();
     // The watchers are left alone: the HAL client registers them again with the new coreaudiod by
     // itself (measured, docs/notes/aggregate.md); removing and adding them here raced with that and
     // once left this process with a device list that no longer changed.
@@ -182,7 +237,7 @@ void AppController::handleServiceRestart() {
     notify();                       // the device list is being rebuilt
 }
 
-void AppController::updateDemand() { engine_.onDemandChanged(appDemand_ || learnDemand_); }
+void AppController::updateDemand() { engine_.onDemandChanged(appDemand_ || captureDemand_); }
 
 void AppController::updateVoiceMicrophones() { updateVoiceMicrophones(voice::voiceProcessors(chain_)); }
 
@@ -197,21 +252,32 @@ void AppController::updateVoiceMicrophones(const std::vector<voice::VoiceProcess
 void AppController::timerCallback() {
     engine_.tick();
     chain_.collectGarbage();
-    // One pass over the chain for both Voce checks below (the list is not kept past this call).
-    const auto voices = voice::voiceProcessors(chain_);
-    // "Impara" needs the microphone open before anything reads fixomic Mic. Asked only on a change; the
-    // request falls when the learning ends or its slot goes away.
-    if (const bool learning = voice::anyVoiceLearning(voices); learning != learnDemand_) {
-        learnDemand_ = learning;
+    // One pass over the chain for the Voce checks below (the lists are not kept past this call).
+    const auto slots = voice::voiceSlots(chain_);
+    std::vector<voice::VoiceProcessor*> voices;
+    voices.reserve(slots.size());
+    for (const auto& slot : slots) voices.push_back(slot.voice);
+    // "Impara" and a recording need the microphone open before anything reads fixomic Mic. Asked only
+    // on a change; the request falls when the capture ends or its slot goes away.
+    const bool capturing = voice::anyVoiceCapturing(voices);
+    if (capturing != captureDemand_) {
+        captureDemand_ = capturing;
         updateDemand();
     }
-    // A Voce that learns hears why no audio can come, if the engine knows (its Learn says it on giving
-    // up). After the demand above: the engine has evaluated it.
-    if (learnDemand_) {
+    if (capturing) {
+        // What a Voce captures is the microphone's: the voice playing on the output would be heard by it
+        // (and the silence it keeps on fixomic Mic is no time to record).
+        preview_.stop();
+        // A Voce that captures hears why no audio can come, if the engine knows (it says it on giving
+        // up). After the demand above: the engine has evaluated it.
         const auto reason = ui::voiceNoAudioReason(engineSnapshot());
         for (auto* voice : voices)
-            if (voice->isLearning()) voice->setNoAudioReason(reason);
+            if (voice->isCapturing()) voice->setNoAudioReason(reason);
     }
+    // Every Voce, capturing or not, knows whether the chain gives it audio: its window says so instead
+    // of offering to record.
+    for (const auto& slot : slots)
+        slot.voice->setInactiveReason(ui::voiceInactiveReason(slot.bypassed, config_.globalBypass));
     updateVoiceMicrophones(voices);   // the volume may have changed elsewhere
     // The open IO's latency counts the AEC only once it processes (from the first blocks after the
     // open, or never without a reference): a model change for the panel's latency row.
@@ -260,8 +326,11 @@ ui::EngineSnapshot AppController::engineSnapshot() const {
     s.lastError = engine_.lastError();
     s.globalBypass = config_.globalBypass;
     s.micSelected = config_.inputDeviceUid.isNotEmpty();
+    s.previewing = preview_.previewing();
     return s;
 }
+
+bool AppController::engineDemand() const { return engine_.demand(); }
 
 std::optional<mac::PrivacyPane> AppController::lastWarningPane() const {
     const auto kind = backend_.warningKind();
@@ -339,7 +408,11 @@ juce::String AppController::addPlugin(const juce::PluginDescription& description
 }
 
 void AppController::removePlugin(int index) {
-    if (auto* plugin = chain_.pluginAt(index)) windows_.close(*plugin);
+    if (auto* plugin = chain_.pluginAt(index)) {
+        // A player reads its processor from the output's thread: the output stops before the processor goes.
+        if (auto* voice = dynamic_cast<voice::VoiceProcessor*>(plugin)) preview_.forget(*voice);
+        windows_.close(*plugin);
+    }
     chain_.remove(index);
 }
 

@@ -464,3 +464,70 @@ la build Debug di `feat/voce`, «Impara la mia voce» con il microfono vero, l'a
 registrazione di fixomic Mic, il confronto a orecchio dei quattro obiettivi, **Avanzate** e la barra di
 scorrimento sullo schermo del portatile, la finestra dell'editor che si allunga e si accorcia, e il
 pallino arancione mentre «Impara» gira senza app che usino fixomic Mic.
+
+### Prova la tua voce (13/12/2026)
+
+Prove dal vivo del 13/12/2026 su `feat/prova-voce`. Si aggiungono a quelle del 07/12 e riguardano «Prova la
+tua voce» e il confronto alla fine di «Impara la mia voce».
+
+**Come.** Build Debug di `feat/prova-voce`, con le cuffie dell'autore (uscita «Cuffie esterne», microfono
+«Microfono esterno»), tra le 00:15 e le 01:20 del 13/12. Lo schermo era bloccato: nessun clic nella
+finestra. Registrazione e ascolto sono stati comandati con un comando di sviluppo temporaneo, non salvato
+nel codice, che chiama le stesse funzioni dei pulsanti (avvio e stop della registrazione del processore,
+avvio e stop dell'ascolto). La voce era una voce sintetica italiana (`say`, voce Alice) dagli altoparlanti
+del Mac, presa dal microfono delle cuffie. Per queste prove la cancellazione dell'eco era spenta, perché
+altrimenti cancellava la voce che esce dal Mac stesso; poi è stata riaccesa. L'ascolto è stato registrato
+con l'uscita predefinita su BlackHole 2ch e analizzato (livelli ogni 0,5 s, inviluppo a 1 ms ai bordi,
+ricerca di click sulla derivata). fixomic Mic e il microfono delle cuffie sono stati registrati insieme
+con ffmpeg.
+
+**Esito.**
+
+- Registrazione: 8,8 s e 10,6 s, presi dal microfono delle cuffie.
+- **Originale** esce al livello della voce grezza (circa −44 dB RMS); **Con fixomic Voce** è elaborata
+  davvero (circa −27 dB, 17 dB in più con le impostazioni «Calda e piena»).
+- Il passaggio da una versione all'altra riprende dallo stesso punto (posizione 2,43 s), senza click.
+- fixomic Mic resta in silenzio digitale per tutto l'ascolto e torna circa 0,26 s dopo che l'uscita si è
+  fermata, con dissolvenza; nessun click all'entrata né all'uscita dal silenzio.
+- Nessun click all'avvio, allo stop, al cambio di versione, né al punto in cui la registrazione ricomincia.
+- Cambio dell'uscita durante l'ascolto (BlackHole → monitor 247ELH → BlackHole → Cuffie esterne, tutte a
+  48 kHz): l'ascolto segue la nuova uscita e non perde il punto; il microfono delle cuffie lo sentiva.
+- Registra durante l'ascolto: l'ascolto si ferma.
+- Chiudere fixomic durante l'ascolto: uscita pulita, nessun crash.
+
+**Un difetto trovato e corretto.** Alla prima prova del cambio di uscita c'era un click alla ripresa sulla
+nuova uscita: macOS sposta l'audio da solo, senza avvisare l'app, quando i formati coincidono. È stato
+corretto con una dissolvenza di 10 ms quando il tempo dell'uscita salta (commit `5ba974d` e `c986b38`) e
+riprovato: la ripresa parte da zero e sale in 10 ms. Il taglio sull'uscita lasciata resta: lo fa macOS.
+
+**Dopo la revisione finale (13/12, mattina).** La revisione di tutto il ramo ha chiesto due correzioni
+(commit `e359996` e `b53a33d`). fixomic Mic ora resta in silenzio anche per la latenza dell'uscita su cui
+si ascolta (letta dal dispositivo, più 50 ms, almeno 100 ms, al massimo 5 s), così con un'uscita lenta
+(Bluetooth, AirPlay) la coda del riascolto non arriva in chiamata. La dissolvenza al cambio d'uscita
+tollera 32 campioni di scarto nel tempo dell'uscita invece di mezzo. Riprova dal vivo con la build
+`da116d1`, BlackHole impostato a 44,1 kHz (l'ascolto passa dal convertitore di frequenza): nessun tremolio
+(i cali profondi dell'inviluppo restano al 2-6 % delle finestre, come a 48 kHz, contro il 99-100 % di una
+dissolvenza che ripartisse a ogni blocco, simulata sulla stessa registrazione), nessun click; il passaggio
+44,1 kHz → Cuffie esterne a 48 kHz → 44,1 kHz durante l'ascolto riprende, e il cambio di versione resta allo
+stesso punto (5,24 s).
+
+**Non provato.** Nessuno ha usato la finestra: i pulsanti non sono stati cliccati, e non è stato visto il
+loro aspetto durante l'ascolto, né in chiaro né in scuro. I test automatici della finestra (`[gui][voice]`)
+la controllano fuori schermo, non a occhio. Restano da provare:
+
+- lo stop quando fixomic non è più l'app in primo piano;
+- la chiusura della finestra durante l'ascolto;
+- le cuffie staccate fisicamente (il cambio d'uscita è stato fatto dal sistema, non con le cuffie);
+- un'uscita Bluetooth o AirPlay: la latenza che dichiara e il silenzio di fixomic Mic che la copre;
+- il riavvio dell'uscita quando fallisce;
+- la riga **Ascolta:** alla fine di «Impara la mia voce»: nelle prove dal vivo si è riascoltata solo una
+  registrazione libera, non la lettura di 10 s;
+- il confronto a orecchio: come suona *Con fixomic Voce* rispetto a *Originale*.
+
+**Test automatici, stessa notte.** `./build/fixomic_tests` (build Debug, inclusi i casi `[hardware]`): 442
+casi e 976342 asserzioni, tutti verdi, nessuna «JUCE Assertion»; dopo le correzioni della revisione finale
+455 casi, tutti verdi. `./build-asan/fixomic_tests "[voice],[preview],[gui]"` (AddressSanitizer): 212 casi e
+845379 asserzioni, poi 224 casi, tutti verdi, nessun errore dei sanitizer. Pacchetto di release
+con `scripts/package-release.sh`: tutti i controlli passati, zip da 8,7 MB.
+
+Questi punti sono nell'elenco dell'autore, con i comandi, in `.superpowers/PER-TE.md`.

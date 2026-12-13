@@ -141,6 +141,25 @@ bool setInputVolume(AudioObjectID device, AudioObjectPropertyElement element, fl
     return AudioObjectSetPropertyData(device, &addr, 0, nullptr, sizeof(value), &value) == noErr;
 }
 
+std::optional<double> deviceOutputLatencySeconds(AudioObjectID device)
+{
+    const auto rate = util::getScalar<Float64>(device, kAudioDevicePropertyNominalSampleRate);
+    if (!rate || !std::isfinite(*rate) || *rate <= 0.0)
+        return std::nullopt;
+    const auto frames = [device](AudioObjectPropertySelector selector) {
+        return static_cast<double>(
+            util::getScalar<UInt32>(device, selector, kAudioObjectPropertyScopeOutput).value_or(0));
+    };
+    double streamFrames = 0.0;   // a device with several output streams is as late as its latest
+    for (const AudioObjectID stream :
+         util::getArray<AudioObjectID>(device, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput))
+        streamFrames = std::max(
+            streamFrames, static_cast<double>(util::getScalar<UInt32>(stream, kAudioStreamPropertyLatency).value_or(0)));
+    const double total = frames(kAudioDevicePropertyLatency) + frames(kAudioDevicePropertySafetyOffset)
+                         + frames(kAudioDevicePropertyBufferFrameSize) + streamFrames;
+    return total / *rate;
+}
+
 namespace {
 
 // The HAL delivers a dying object's last notifications with dispatch_sync on the listener's queue

@@ -116,3 +116,23 @@ TEST_CASE("inputVolume reads the built-in microphone's volume, 0..1 with its dec
     REQUIRE(volume->decibels.has_value());
     REQUIRE_FALSE(fixomic::mac::inputVolumeElement(kAudioObjectUnknown, 0).has_value());
 }
+
+TEST_CASE("deviceOutputLatencySeconds reads what an output device says about its own latency", "[devices]")
+{
+    // No such device: nothing to say.
+    REQUIRE_FALSE(fixomic::mac::deviceOutputLatencySeconds(kAudioObjectUnknown).has_value());
+
+    // The default output, if the machine has one: its buffer alone is some milliseconds, and no real
+    // output is seconds late.
+    AudioObjectPropertyAddress address{kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal,
+                                       kAudioObjectPropertyElementMain};
+    AudioObjectID device = kAudioObjectUnknown;
+    UInt32 size = sizeof(device);
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &size, &device) != noErr
+        || device == kAudioObjectUnknown)
+        SKIP("no default output device");
+    const auto latency = fixomic::mac::deviceOutputLatencySeconds(device);
+    REQUIRE(latency.has_value());
+    REQUIRE(*latency > 0.0005);
+    REQUIRE(*latency < 3.0);
+}

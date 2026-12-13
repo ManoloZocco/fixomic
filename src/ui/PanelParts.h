@@ -31,6 +31,19 @@ private:
     bool live_ = false;
 };
 
+// A progress or position bar: 4 pt in the track step, filled in the accent, as macOS draws its
+// progress bars (Learn's progress, the playback position of "Prova la tua voce"). Not interactive.
+class ProgressBar : public juce::Component {
+public:
+    ProgressBar();
+    void setFraction(float fraction);
+    float fraction() const { return fraction_; }
+    void paint(juce::Graphics&) override;
+
+private:
+    float fraction_ = 0.0f;
+};
+
 // The meter scale's numerals, aligned with LevelMeter's rules.
 class MeterScale : public juce::Component {
 public:

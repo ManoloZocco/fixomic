@@ -38,6 +38,9 @@ add_library(fixomic_core STATIC
     src/voice/Tone.cpp
     src/voice/VoiceSettings.cpp
     src/voice/VoiceAnalysis.cpp
+    src/voice/VoiceCore.cpp
+    src/voice/Preview.cpp
+    src/voice/PreviewPlayer.cpp
     src/voice/VoiceProcessor.cpp
     src/voice/VoiceChain.cpp
     src/platform/mac/CoreAudioDevices.mm
@@ -51,6 +54,7 @@ add_library(fixomic_core STATIC
     src/platform/mac/DriverInstaller.mm
     src/platform/mac/LoginItem.mm
     src/platform/mac/StatusItem.mm
+    src/platform/mac/PreviewOutput.mm
     src/plugins/PluginCatalog.cpp
     src/plugins/PluginWindows.cpp
     src/ui/ChainModel.cpp    # the UI's pure logic: no AppController, no GUI
@@ -70,6 +74,7 @@ set_source_files_properties(
     src/platform/mac/DriverInstaller.mm
     src/platform/mac/LoginItem.mm
     src/platform/mac/StatusItem.mm
+    src/platform/mac/PreviewOutput.mm
     tests/MacEngineTests.mm
     tests/PlatformServicesTests.mm
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -138,6 +143,7 @@ target_compile_definitions(fixomic_core PUBLIC
 # components too. Depends on fixomic_core, never the other way round.
 add_library(fixomic_app_lib STATIC
     src/app/AppController.cpp
+    src/app/PreviewController.cpp
     src/ui/ChainList.cpp
     src/ui/MainPanel.cpp
     src/ui/Onboarding.cpp
@@ -149,6 +155,7 @@ add_library(fixomic_app_lib STATIC
     src/ui/Theme.cpp
     src/ui/TrayIcon.cpp
     src/ui/VoiceEditor.cpp
+    src/ui/VoiceListen.cpp
 )
 target_link_libraries(fixomic_app_lib
     PUBLIC
@@ -261,6 +268,8 @@ add_executable(fixomic_tests
     tests/VoiceToneTests.cpp
     tests/VoiceSettingsTests.cpp
     tests/VoiceProcessorTests.cpp
+    tests/PreviewPlayerTests.cpp
+    tests/PreviewControllerTests.cpp
     tests/VoiceAnalysisTests.cpp
     tests/VoiceChainTests.cpp
     tests/PluginChainTests.cpp
@@ -282,6 +291,7 @@ add_executable(fixomic_tests
     tests/VoiceEditorTests.cpp
     tests/VoiceBenchmark.cpp
     tests/support/AllocCounter.cpp
+    tests/support/PostAppActivation.mm
 )
 target_include_directories(fixomic_tests PRIVATE tests)
 target_link_libraries(fixomic_tests PRIVATE fixomic_app_lib Catch2::Catch2WithMain)
