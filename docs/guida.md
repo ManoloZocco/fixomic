@@ -610,7 +610,7 @@ prima delle sue regolazioni (dopo la cancellazione dell'eco e gli eventuali plug
 **Con fixomic Voce** è la stessa voce con le regolazioni del momento. Premendo l'altro pulsante mentre
 suona si passa dall'uno all'altro nello stesso punto della frase; premendo quello che suona, si ferma.
 Le due versioni non hanno lo stesso volume: **Con fixomic Voce** di solito suona più forte, ed è quello
-che sentono gli altri. Il volume lo regola il Mac.
+che sentono gli altri (più gli eventuali plugin dopo Voce nella catena). Il volume lo regola il Mac.
 
 Alla fine di «Impara la mia voce», sopra **Fatto** e **Annulla**, la riga **Ascolta:** fa sentire la lettura
 di 10 secondi nelle due versioni, con le regolazioni che «Impara» ha appena calcolato. Con **Fatto** o

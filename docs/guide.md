@@ -624,8 +624,8 @@ The recording loops until you stop it. **Originale** is the voice as it reached 
 its adjustments (after the echo cancellation and any plugins placed before Voce). **Con fixomic Voce**
 is the same voice with the adjustments you have now. Pressing the other button while one plays switches
 between them at the same point in the sentence; pressing the one that plays stops it. The two do not
-have the same volume: **Con fixomic Voce** is usually louder, and that is what the others hear. The
-Mac's volume is yours to set.
+have the same volume: **Con fixomic Voce** is usually louder, and that is what the others hear (plus
+any plugins after Voce in the chain). The Mac's volume is yours to set.
 
 At the end of «Impara la mia voce», above **Fatto** (done) and **Annulla** (undo), the **Ascolta:**
 (listen) row lets you hear the 10-second reading both ways, with the adjustments «Impara» has just
